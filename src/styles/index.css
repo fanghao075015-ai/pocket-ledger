@@ -16,6 +16,8 @@ body {
   -moz-osx-font-smoothing: grayscale;
   background-color: #f8fafc;
   color: #1e293b;
+  /* 全屏（PWA/独立模式）下避开刘海与状态栏；普通浏览器中 env() 为 0 */
+  padding-top: env(safe-area-inset-top, 0px);
 }
 
 input, textarea, select {
