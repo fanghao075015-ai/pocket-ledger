@@ -51,13 +51,12 @@ src/
   pages/                  # 统计、明细等页面
   components/             # 卡片、图表、列表、弹窗
   services/               # 本地存储、数据聚合、GitHub 备份、同步
-  supabase/               # 云端数据库遗留代码（已停用，运行时不会调用）
+  supabase/               # 空壳客户端与类型定义（无地址、无密钥、不发请求）
   utils/                  # 日期、排序工具
-migrations/               # 历史数据库迁移脚本（仅供追溯，当前不参与构建）
-functions/                # 历史 Edge Function（仅供追溯，当前不参与构建）
 ```
 
 ## 说明
 
 - 云端数据库逻辑已退役：`src/services/localStore.ts` 中 `CLOUD_DB_DISABLED = true`，所有数据读写走本地 IndexedDB。
-- `src/supabase/` 与 `migrations/`、`functions/` 为历史遗留，链接时会打包进产物但不发请求，可按需删除。
+- 历史数据库迁移脚本、Edge Function、云端环境配置已移除；`src/supabase/client.ts` 是一个不含地址与密钥的空壳，被历史调用点引用时立即返回「已退役」，不产生任何网络请求。
+- 底部导航贴底显示，并在 iOS 上通过 `env(safe-area-inset-bottom)` 自动避开 home 指示条。

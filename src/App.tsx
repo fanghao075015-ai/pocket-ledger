@@ -144,7 +144,10 @@ const Navigation = () => {
 
   return (
     <>
-      <nav className="fixed bottom-[40px] left-0 right-0 z-50 bg-white border-t border-gray-100">
+      <nav
+        className="fixed bottom-0 left-0 right-0 z-50 bg-white border-t border-gray-100"
+        style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+      >
         {syncState.pending > 0 && (
           <div className="absolute -top-7 right-3 flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[11px] text-amber-600">
             <i className={`fas ${syncState.syncing ? 'fa-circle-notch fa-spin' : 'fa-cloud-arrow-up'} text-[10px]`}></i>
@@ -180,9 +183,6 @@ const Navigation = () => {
           ))}
         </div>
       </nav>
-
-      {/* 底部安全区域 */}
-      <div className="fixed bottom-0 left-0 right-0 h-[40px] bg-white z-40"></div>
     </>
   );
 };
