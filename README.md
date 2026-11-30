@@ -39,9 +39,12 @@ npm run build        # 产物在 dist/
 1. 在 GitHub 创建（或用现有的）一个仓库，用于存放备份快照，例如 `pocket-ledger-data`
 2. 生成 Fine-grained token：仓库 Settings → Developer settings → Fine-grained tokens，权限只勾选目标仓库的 **Contents: Read and write**
 3. 打开应用 → 设置 → GitHub 备份，填入 token、仓库 owner/repo、快照路径（如 `backups/pocket-ledger.json`）
-4. 打开自动同步后，记账数据变化会在空闲 60 秒后以一次提交覆盖写入该文件
+4. 打开自动同步后，记账数据变化会在空闲 60 秒后以一次提交覆盖写入该文件；切后台/关页面时会立即补传一次，超过 20 小时未备份也会自动补一次（等效每天一次）
+5. 换手机或清了浏览器数据时，直接点「从 GitHub 恢复」读取该文件，确认笔数与时间后合并还原
 
-> Token 只保存在本机浏览器 localStorage 中，不会上传到任何服务器。
+**合并还原的语义**：按 id 覆盖同一条记录，本地有、备份里没有的记录会保留，不会被清空。
+
+> Token 只保存在本机浏览器 localStorage 中，不会上传到任何服务器。备份仓库建议设为私有。
 
 ## 目录结构
 

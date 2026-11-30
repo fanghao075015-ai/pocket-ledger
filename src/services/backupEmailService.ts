@@ -253,27 +253,35 @@ export async function restoreFromSnapshot(snapshot: BackupSnapshot): Promise<{ i
   let inserted = 0;
   let updated = 0;
 
-  // local-first：还原以本地为准。先把备份行（剥离内部字段后打 synced 标）覆盖 IDB，
-  // 再全量推云端 —— 云端写失败不再阻断还原（静默入队由 syncService 后台补推）。
+  // local-first：真·合并式还原。按主键 upsert 覆盖同 id 行，绝不清表，
+  // 因此「备份之后新增、备份里没有」的记录会被保留（与界面文案一致）。
   if (local.isLocalStoreAvailable()) {
     for (const table of TABLES) {
       const raw: any = snapshot.tables[table];
       const rows: any[] = Array.isArray(raw) ? raw : raw ? [raw] : [];
+      if (rows.length === 0) continue;
       try {
-        await local.replaceAll(
-          table as any,
-          rows.map((r) => ({ ...stripLocalFields(r), _syncState: 'pending', _updatedAt: Date.now(), _deleted: false }))
-        );
-      } catch { /* 单表镜像失败不阻断其余表 */ }
+        const existing = (await local.getAllRows<any>(table as any)) ?? [];
+        const existingIds = new Set(existing.map((r) => r.id));
+        const prepared = rows
+          .filter((r) => r && r.id != null)
+          .map((r) => ({
+            ...stripLocalFields(r),
+            _syncState: 'pending',
+            _updatedAt: Date.now(),
+            _deleted: false,
+          }));
+        await local.upsertRows(table as any, prepared);
+        for (const r of prepared) {
+          if (existingIds.has(r.id)) updated += 1;
+          else inserted += 1;
+        }
+      } catch { /* 单表还原失败不阻断其余表 */ }
     }
     // 异步全量推云端，不阻塞还原回执；失败条目留在队列里自动退避重试
     pushAllToCloud().catch(() => {});
-    const total = TABLES.reduce((n, t) => {
-      const raw: any = snapshot.tables[t];
-      return n + (Array.isArray(raw) ? raw.length : raw ? 1 : 0);
-    }, 0);
-    console.log('[local-backup] 已还原到本地并触发云端同步', { total });
-    return { inserted: total, updated: 0 };
+    console.log('[local-backup] 已合并还原到本地并触发云端同步', { inserted, updated });
+    return { inserted, updated };
   }
 
   // ---- IDB 不可用 → 纯云端降级链路（原合并式还原逻辑）----

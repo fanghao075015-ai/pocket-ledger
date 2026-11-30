@@ -11,6 +11,7 @@ import {
 import { flushSyncNow, subscribeSyncState, getPendingSyncCount } from '../services/syncService';
 import {
   clearGithubBackupConfig,
+  fetchBackupFromGithub,
   fetchGithubUsername,
   getGithubBackupConfig,
   getGithubBackupState,
@@ -27,6 +28,7 @@ type CardState =
   | { phase: 'uploading' }
   | { phase: 'restoring' }
   | { phase: 'pushingGithub' }
+  | { phase: 'pullingGithub' }
   | { phase: 'verifyingGithub' }
   | { phase: 'ok'; message: string }
   | { phase: 'fail'; message: string };
@@ -43,7 +45,12 @@ const EmailBackupCard: React.FC = () => {
   const [open, setOpen] = useState(false);
   const [state, setState] = useState<CardState>({ phase: 'idle' });
   const [lastBackup, setLastBackup] = useState<string | null>(() => getLastBackupAt());
-  const [pending, setPending] = useState<{ snapshot: BackupSnapshot; fileName: string } | null>(null);
+  const [pending, setPending] = useState<{
+    snapshot: BackupSnapshot;
+    fileName: string;
+    source: 'file' | 'github';
+    remoteNote?: string;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // 每月备份提醒：超过 30 天未备份（或从未备份）时，每次进入应用弹一次轻提示。
@@ -64,6 +71,7 @@ const EmailBackupCard: React.FC = () => {
     state.phase === 'uploading' ||
     state.phase === 'restoring' ||
     state.phase === 'pushingGithub' ||
+    state.phase === 'pullingGithub' ||
     state.phase === 'verifyingGithub';
 
   // ---- GitHub 备份配置 ----
@@ -140,6 +148,27 @@ const EmailBackupCard: React.FC = () => {
     }
   };
 
+  // 从 GitHub 拉回快照（只读）→ 预览确认 → 合并还原
+  const handlePullGithub = async () => {
+    if (!ghCfg) return;
+    setState({ phase: 'pullingGithub' });
+    setPending(null);
+    try {
+      const remote = await fetchBackupFromGithub(ghCfg);
+      const snap = remote.snapshot as BackupSnapshot;
+      const sizeKb = Math.round(remote.size / 1024);
+      setPending({
+        snapshot: snap,
+        fileName: `${ghCfg.owner}/${ghCfg.repo}/${ghCfg.path}`,
+        source: 'github',
+        remoteNote: `${sizeKb}KB${remote.commitDate ? ` · 最后提交 ${fmtDateTime(remote.commitDate)}` : ''}`,
+      });
+      setState({ phase: 'idle' });
+    } catch (err: any) {
+      setState({ phase: 'fail', message: `读取失败：${err?.message ?? '未知错误'}` });
+    }
+  };
+
   const handleClearGithub = () => {
     clearGithubBackupConfig();
     setGhCfg(null);
@@ -188,7 +217,7 @@ const EmailBackupCard: React.FC = () => {
     setState({ phase: 'uploading' });
     try {
       const snapshot = await parseBackupFile(file);
-      setPending({ snapshot, fileName: file.name });
+      setPending({ snapshot, fileName: file.name, source: 'file' });
       setState({ phase: 'idle' });
     } catch (err: any) {
       setState({ phase: 'fail', message: err?.message ?? '备份文件解析失败' });
@@ -203,7 +232,7 @@ const EmailBackupCard: React.FC = () => {
       setPending(null);
       setState({
         phase: 'ok',
-        message: `还原成功：共 ${inserted + updated} 条记录已写入本地，正在后台同步到云端。建议下拉刷新或重进应用以加载最新数据`,
+        message: `还原成功：新增 ${inserted} 条、更新 ${updated} 条，已写入本机。建议重进应用以加载最新数据`,
       });
     } catch (err: any) {
       console.log('[local-backup] 还原失败', err);
@@ -361,6 +390,13 @@ const EmailBackupCard: React.FC = () => {
                     移除配置
                   </button>
                 </div>
+                <button
+                  onClick={handlePullGithub}
+                  disabled={busy}
+                  className="w-full px-4 py-2.5 bg-white border border-indigo-200 text-indigo-600 rounded-xl text-sm font-medium active:scale-[0.98] transition-all disabled:opacity-50"
+                >
+                  {state.phase === 'pullingGithub' ? '正在读取 GitHub 快照...' : '从 GitHub 恢复（读取云端快照）'}
+                </button>
               </div>
             )}
             {ghEditing && (
@@ -454,13 +490,20 @@ const EmailBackupCard: React.FC = () => {
             ) : pending ? (
               <div className="bg-amber-50 rounded-xl p-3 space-y-2">
                 <p className="text-sm text-amber-800 leading-relaxed">
-                  备份文件有效：{pending.fileName}
+                  {pending.source === 'github' ? '已读取云端快照：' : '备份文件有效：'}
+                  {pending.fileName}
+                  {pending.remoteNote && (
+                    <>
+                      <br />
+                      {pending.remoteNote}
+                    </>
+                  )}
                   <br />
                   导出时间 {fmtDateTime(pending.snapshot.exportedAt)}，共{' '}
                   {pending.snapshot.counts.transactions ?? 0} 笔流水。
                 </p>
                 <p className="text-xs text-amber-700">
-                  合并式还原：备份里已有的记录按 id 覆盖更新，库里多出的数据保留不删。
+                  合并式还原：按 id 覆盖更新同一条记录，本地有、备份里没有的记录会保留，不会被清空。
                 </p>
                 <button
                   onClick={handleRestore}

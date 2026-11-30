@@ -135,8 +135,7 @@ async function githubFetch(url: string, cfg: GithubBackupConfig, init?: RequestI
   return res;
 }
 
-/** 把当前数据快照上传到 GitHub，返回流水笔数 */
-export async function uploadBackupToGithub(cfg: GithubBackupConfig): Promise<number> {
+/** 把当前数据快照上传到 GitHub，返回流水笔数 */export async function uploadBackupToGithub(cfg: GithubBackupConfig): Promise<number> {
   const snapshot = await buildBackupSnapshot();
   const content = utf8ToBase64(JSON.stringify(snapshot));
   const branch = cfg.branch || 'main';
@@ -167,6 +166,67 @@ export async function uploadBackupToGithub(cfg: GithubBackupConfig): Promise<num
 
   setState({ lastUploadAt: new Date().toISOString(), lastError: null });
   return snapshot.counts.transactions ?? 0;
+}
+
+export interface RemoteBackup {
+  snapshot: any;
+  /** 远端文件大小（字节） */
+  size: number;
+  sha: string;
+  /** 最近一次提交时间 */
+  commitDate: string | null;
+}
+
+/**
+ * 从 GitHub 拉取备份快照（只读）。
+ * 供「从 GitHub 恢复」使用：手机丢失/清缓存后无需去网页下载文件。
+ */
+export async function fetchBackupFromGithub(cfg: GithubBackupConfig): Promise<RemoteBackup> {
+  const branch = cfg.branch || 'main';
+  const encodedPath = encodeURIComponent(cfg.path).replace(/%2F/g, '/');
+  const url = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(
+    cfg.repo
+  )}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`;
+
+  const res = await fetch(url, {
+    headers: {
+      Accept: 'application/vnd.github.raw+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      Authorization: `Bearer ${cfg.token}`,
+    },
+  });
+  if (res.status === 401) throw new Error('Token 无效或已过期，请重新生成');
+  if (res.status === 403) throw new Error('Token 权限不足（需要该仓库的 Contents: Read）');
+  if (res.status === 404) {
+    throw new Error(`备份文件不存在：${cfg.owner}/${cfg.repo}/${cfg.path}（分支 ${branch}）`);
+  }
+  if (!res.ok) throw new Error(`GitHub 返回 ${res.status}`);
+
+  const text = await res.text();
+  let snapshot: any;
+  try {
+    snapshot = JSON.parse(text);
+  } catch {
+    throw new Error('远端文件不是合法的备份 JSON');
+  }
+  if (!snapshot || !snapshot.tables || typeof snapshot.tables !== 'object') {
+    throw new Error('远端文件不是本应用的备份快照（缺少 tables 字段）');
+  }
+
+  // 提交时间：顺手取一次 metadata，失败不影响还原
+  let commitDate: string | null = null;
+  try {
+    const meta = await githubFetch(
+      `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/commits?path=${encodeURIComponent(cfg.path)}&sha=${encodeURIComponent(branch)}&per_page=1`,
+      cfg
+    );
+    const list = await meta.json();
+    commitDate = Array.isArray(list) && list[0]?.commit?.committer?.date ? list[0].commit.committer.date : null;
+  } catch {
+    /* ignore */
+  }
+
+  return { snapshot, size: text.length, sha: '', commitDate };
 }
 
 // ---- 脏标记 + 防抖合并自动同步 ----
@@ -240,12 +300,31 @@ export function maybeAutoBackupToGithub(): void {
     doSync().catch(() => {});
     return;
   }
-  // 兜底：超过 24h 从未成功上传过（期间可能漏标），强制补传一次
+  // 兜底：超过 20h 从未成功上传过（期间可能漏标），强制补传一次 —— 等效「每天至少一次」
   const last = state.lastUploadAt ? new Date(state.lastUploadAt).getTime() : 0;
-  if (!last || Date.now() - last > 24 * 60 * 60 * 1000) {
+  if (!last || Date.now() - last > 20 * 60 * 60 * 1000) {
     dirty = true;
     doSync().catch(() => {});
   }
+}
+
+/**
+ * 立即上传（不等 60s 防抖）。
+ * 用户诉求：关页面/切后台前把积压改动落盘，避免「关标签页前最后 60s 的记账」要等下次打开才补传。
+ */
+export function flushGithubBackup(reason = 'manual'): void {
+  if (!dirty) return;
+  const cfg = getGithubBackupConfig();
+  if (!cfg || cfg.autoSync === false) return; // 关闭自动同步时只允许手动上传
+  const st = getGithubBackupState();
+  // 刚上传过就别重复写 commit
+  if (st.lastUploadAt && Date.now() - new Date(st.lastUploadAt).getTime() < 5000) return;
+  if (timer) {
+    clearTimeout(timer);
+    timer = null;
+  }
+  console.log('[github-backup] 触发立即上传', { reason });
+  doSync().catch(() => {});
 }
 
 // 网络恢复时若有积压脏标，立即重试
@@ -253,6 +332,13 @@ if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
     if (dirty) doSync().catch(() => {});
   });
+  // 切后台 / 关页面：iOS 会冻结定时器，这里抢在上传窗口内落盘（失败仍有脏标 + 启动补传兜底）
+  window.addEventListener('pagehide', () => flushGithubBackup('pagehide'));
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushGithubBackup('hidden');
+    });
+  }
 }
 
 /** 校验 token 对目标仓库是否有写权限（GET repo + 检查 permissions.push） */
