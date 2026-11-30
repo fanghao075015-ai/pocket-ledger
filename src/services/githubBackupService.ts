@@ -1,0 +1,277 @@
+/**
+ * GitHub 备份服务（浏览器直连 GitHub Contents API）
+ *
+ * 用户自行创建细粒度 PAT（仅授予目标仓库 Contents: Write），token 存本机
+ * localStorage。备份内容 = buildBackupSnapshot() 生成的 JSON 快照，上传到
+ * 指定仓库的固定路径并原位覆盖（永远保留最新数据）；更新文件需先 GET 拿最新 sha。
+ *
+ * 同步策略：脏标记 + 防抖合并
+ * - 业务写入口调用 markGithubBackupDirty() → 60s 空闲后合并为一次上传
+ *   （连续快速记账只产生一个 commit；距上次成功 <10s 时自动补足最小间隔）
+ * - 失败保留脏标，每小时重试一次；应用启动时若仍脏则补传
+ * - 离线恢复（online 事件）立即重试；全程静默，失败只记状态不打扰用户
+ */
+import { buildBackupSnapshot, getLastBackupAt } from './backupEmailService';
+
+const LS_CONFIG_KEY = 'github_backup:config';
+const LS_STATE_KEY = 'github_backup:state';
+
+export interface GithubBackupConfig {
+  token: string;
+  owner: string;
+  repo: string;
+  /** 仓库内文件路径，如 backups/pocket-ledger.json */
+  path: string;
+  /** 分支，默认 main */
+  branch: string;
+  /** 是否开启自动同步（数据变更后防抖上传，覆盖 GitHub 上的旧快照） */
+  autoSync: boolean;
+}
+
+/** 用 Token 换取当前账号登录名（owner 可留空时自动补全） */
+export async function fetchGithubUsername(token: string): Promise<string> {
+  const res = await fetch('https://api.github.com/user', {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (res.status === 401) throw new Error('Token 无效或已过期，请重新生成');
+  if (!res.ok) throw new Error(`GitHub 返回 ${res.status}`);
+  const data = await res.json();
+  if (!data?.login) throw new Error('无法识别该 Token 对应的账号');
+  return data.login as string;
+}
+
+export interface GithubBackupState {
+  lastUploadAt: string | null;
+  lastError: string | null;
+  /** 下次最早尝试时间（失败退避） */
+  nextRetryAt?: number;
+  /** 跨会话仍待上传的脏标（崩溃/退出后自愈补传） */
+  pendingDirty?: boolean;
+}
+
+const readJson = <T,>(key: string): T | null => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeJson = (key: string, value: unknown) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* 无痕模式等场景静默跳过 */
+  }
+};
+
+export function getGithubBackupConfig(): GithubBackupConfig | null {
+  const cfg = readJson<GithubBackupConfig>(LS_CONFIG_KEY);
+  if (!cfg || !cfg.token || !cfg.owner || !cfg.repo || !cfg.path) return null;
+  return cfg;
+}
+
+export function saveGithubBackupConfig(cfg: GithubBackupConfig) {
+  writeJson(LS_CONFIG_KEY, cfg);
+}
+
+export function clearGithubBackupConfig() {
+  try {
+    localStorage.removeItem(LS_CONFIG_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getGithubBackupState(): GithubBackupState {
+  return readJson<GithubBackupState>(LS_STATE_KEY) ?? { lastUploadAt: null, lastError: null };
+}
+
+function setState(patch: Partial<GithubBackupState>) {
+  const next = { ...getGithubBackupState(), ...patch };
+  writeJson(LS_STATE_KEY, next);
+}
+
+/** UTF-8 安全的 base64（btoa 只认 latin1，中文备注必须走 TextEncoder） */
+function utf8ToBase64(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(bin);
+}
+
+async function githubFetch(url: string, cfg: GithubBackupConfig, init?: RequestInit): Promise<Response> {
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      Authorization: `Bearer ${cfg.token}`,
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (res.status === 401) throw new Error('Token 无效或已过期，请重新生成');
+  if (res.status === 403) throw new Error('Token 权限不足（需要该仓库的 Contents: Write）');
+  if (res.status === 404) throw new Error('仓库或分支不存在，请检查 owner/repo/branch');
+  if (res.status === 409) throw new Error('文件冲突，请稍后重试');
+  if (!res.ok) {
+    let detail = '';
+    try {
+      const body = await res.json();
+      detail = body?.message ?? '';
+    } catch {
+      /* ignore */
+    }
+    throw new Error(`GitHub 返回 ${res.status}${detail ? `：${detail}` : ''}`);
+  }
+  return res;
+}
+
+/** 把当前数据快照上传到 GitHub，返回流水笔数 */
+export async function uploadBackupToGithub(cfg: GithubBackupConfig): Promise<number> {
+  const snapshot = await buildBackupSnapshot();
+  const content = utf8ToBase64(JSON.stringify(snapshot));
+  const branch = cfg.branch || 'main';
+  const encodedPath = encodeURIComponent(cfg.path).replace(/%2F/g, '/');
+  const base = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${encodedPath}`;
+
+  // 取现有文件 sha（存在则必须带上才能 update）
+  let sha: string | undefined;
+  const getRes = await githubFetch(`${base}?ref=${encodeURIComponent(branch)}`, cfg);
+  if (getRes.ok) {
+    const meta = await getRes.json();
+    if (meta && typeof meta.sha === 'string') sha = meta.sha;
+  }
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const body: Record<string, unknown> = {
+    message: `backup: ${snapshot.counts.transactions ?? 0} 笔流水 (${dateTag})`,
+    content,
+    branch,
+  };
+  if (sha) body.sha = sha;
+
+  await githubFetch(base, cfg, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  setState({ lastUploadAt: new Date().toISOString(), lastError: null });
+  return snapshot.counts.transactions ?? 0;
+}
+
+// ---- 脏标记 + 防抖合并自动同步 ----
+
+const DEBOUNCE_MS = 60 * 1000; // 写后空闲 60s 合并为一次上传
+const MIN_INTERVAL_MS = 10 * 1000; // 连续快速记账时两次上传的最小间隔
+const RETRY_MS = 60 * 60 * 1000; // 失败后每小时重试
+
+let dirty = false;
+let timer: ReturnType<typeof setTimeout> | null = null;
+let syncingNow = false;
+
+/** 业务写入口调用：标脏并调度防抖上传（离线/未配置也保留脏标，等网络或启动补传） */
+export function markGithubBackupDirty(): void {
+  dirty = true;
+  const st = getGithubBackupState();
+  if (!st.pendingDirty) setState({ pendingDirty: true });
+  scheduleDebounce();
+}
+
+export function isGithubBackupDirty(): boolean {
+  return dirty;
+}
+
+function scheduleDebounce(): void {
+  if (timer) clearTimeout(timer);
+  let delay = DEBOUNCE_MS;
+  const last = getGithubBackupState().lastUploadAt;
+  if (last) {
+    const since = Date.now() - new Date(last).getTime();
+    if (since >= 0 && since < MIN_INTERVAL_MS) delay = Math.min(delay, MIN_INTERVAL_MS - since);
+  }
+  timer = setTimeout(() => {
+    timer = null;
+    doSync().catch(() => {});
+  }, delay);
+}
+
+async function doSync(): Promise<void> {
+  if (syncingNow || !dirty) return;
+  const cfg = getGithubBackupConfig();
+  if (!cfg) return; // 未配置：脏标保留，配置完成后自然触发
+  if (cfg.autoSync === false) return; // 用户关闭自动同步：仅手动上传，脏标保留
+  syncingNow = true;
+  try {
+    const count = await uploadBackupToGithub(cfg);
+    dirty = false;
+    setState({ pendingDirty: false, nextRetryAt: undefined });
+    console.log('[github-backup] 自动备份完成', { count });
+  } catch (err: any) {
+    setState({ lastError: err?.message ?? '未知错误', nextRetryAt: Date.now() + RETRY_MS });
+    console.warn('[github-backup] 自动备份失败（不影响本地数据），1 小时后随下次触发重试:', err);
+    // 失败保留脏标；若页面仍开着，1h 后再试一次
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      doSync().catch(() => {});
+    }, RETRY_MS);
+  } finally {
+    syncingNow = false;
+  }
+}
+
+/** App 启动时调用：恢复跨会话遗留的脏标（崩溃/退出自愈），满足条件立即静默补传 */
+export function maybeAutoBackupToGithub(): void {
+  const cfg = getGithubBackupConfig();
+  if (!cfg) return;
+  const state = getGithubBackupState();
+  if (state.pendingDirty) {
+    dirty = true;
+    doSync().catch(() => {});
+    return;
+  }
+  // 兜底：超过 24h 从未成功上传过（期间可能漏标），强制补传一次
+  const last = state.lastUploadAt ? new Date(state.lastUploadAt).getTime() : 0;
+  if (!last || Date.now() - last > 24 * 60 * 60 * 1000) {
+    dirty = true;
+    doSync().catch(() => {});
+  }
+}
+
+// 网络恢复时若有积压脏标，立即重试
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    if (dirty) doSync().catch(() => {});
+  });
+}
+
+/** 校验 token 对目标仓库是否有写权限（GET repo + 检查 permissions.push） */
+export async function verifyGithubRepo(cfg: GithubBackupConfig): Promise<void> {
+  const res = await githubFetch(
+    `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}`,
+    cfg
+  );
+  const meta = await res.json();
+  if (!meta?.permissions?.push) {
+    throw new Error('该 Token 对此仓库没有写入权限（Contents: Write）');
+  }
+}
+
+/** 供 UI 展示的「上次 GitHub 备份」时间：与本地下载备份时间取较新者 */
+export function getCombinedLastBackupAt(): string | null {
+  const gh = getGithubBackupState().lastUploadAt;
+  const local = getLastBackupAt();
+  if (!gh) return local;
+  if (!local) return gh;
+  return new Date(gh) > new Date(local) ? gh : local;
+}

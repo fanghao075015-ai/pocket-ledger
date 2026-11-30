@@ -1,0 +1,226 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
+    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: #f8fafc;
+  color: #1e293b;
+}
+
+input, textarea, select {
+  font-family: inherit;
+}
+
+input[type="datetime-local"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+input[type="datetime-local"]:focus {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
+input[type="datetime-local"]::-webkit-datetime-edit {
+  background: transparent;
+  background-color: transparent;
+}
+
+input[type="datetime-local"]::-webkit-datetime-edit-fields-wrapper {
+  background: transparent;
+  background-color: transparent;
+}
+
+input[type="datetime-local"]::-webkit-inner-spin-button,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+  background: transparent;
+  background-color: transparent;
+}
+
+@supports (-webkit-touch-callout: none) {
+  input[type="datetime-local"] {
+    background: transparent !important;
+    background-color: transparent !important;
+    -webkit-background-color: transparent !important;
+  }
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.scrollbar-thin::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-track {
+  background: #f1f5f9;
+  border-radius: 3px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 3px;
+}
+
+.scrollbar-thin::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+.transition-soft {
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.card-shadow {
+  box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03);
+}
+
+.card-shadow-hover {
+  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.08), 0 4px 6px -2px rgba(0, 0, 0, 0.04);
+}
+
+/* ==================== 扑克牌式卡片堆叠（统计页） ==================== */
+/* 顶部卡片向下偏移，露出底部卡片的「标题行」；两张卡片外观完全一致，仅层级不同 */
+.card-stack {
+  /* --stack-offset 由 JS 实测顶部卡片标题行高度写入，保证恰好露出一整行 */
+  --stack-offset: 56px;
+  --stack-ease: cubic-bezier(0.34, 1.56, 0.64, 1);
+  position: relative;
+  transition: height 0.5s var(--stack-ease);
+  will-change: height;
+}
+
+@keyframes cardStackFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.card-stack-item {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  transform-origin: 50% 0%;
+  /* 入场淡入完全由 CSS 动画驱动：rAF / JS 加 class 在隐藏 iframe 里会被节流，不可靠 */
+  animation: cardStackFadeIn 0.4s ease both;
+  transition:
+    transform 0.55s var(--stack-ease),
+    box-shadow 0.45s ease;
+  /* 与页面其他卡片（Tailwind shadow-lg）完全一致的投影 */
+  box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+}
+
+/* 顶部卡片：下移量 = 露出的标题行高度。
+   阴影必须四边均匀 —— 带 offset-y 或负 spread 时上边缘会被"收"掉，
+   出现左右有阴影、交界那条边却没有的现象 */
+.card-stack-top {
+  transform: translateY(var(--stack-offset));
+  z-index: 20;
+  box-shadow: 0 0 14px 2px rgb(0 0 0 / 0.09), 0 0 6px 0 rgb(0 0 0 / 0.06);
+  cursor: default;
+}
+
+/* 底部卡片：与顶部卡片同尺寸、同配色，仅被压在下方；点击可切换到顶层。
+   卡片自身保持可点击（作为「切换入口」），但内部所有后代一律禁用指针事件 ——
+   被压住的卡片里的按钮/链接/输入不可操作，只有升到顶部后才可用。
+   用 `*` 而非 `> *`：否则深层节点仍会命中并吞掉本应落在卡片上的点击，
+   导致既没触发按钮、也没切换成功 */
+.card-stack-bottom {
+  transform: translateY(0);
+  z-index: 10;
+  cursor: pointer;
+}
+
+.card-stack-bottom * {
+  pointer-events: none;
+}
+
+/* 底部卡片超出顶部卡片的部分：靠 JS 写入 --stack-clip 限高后裁掉。
+   注意只能裁底部卡片，绝不能给 .card-stack 容器加 overflow:hidden ——
+   那会把顶部卡片的圆角外沿与四边投影一起切断，观感就是"左右也被裁了" */
+.card-stack-clipped {
+  max-height: var(--stack-clip);
+  overflow: hidden;
+}
+
+/* 卡片底部渐隐：直接画在卡片自身背景上，靠 inset:0 跟随「裁切后的可见框」，
+   不需要知道裁切线在哪 —— 之前用 top: calc(--stack-clip - 72px) 定位，
+   一旦裁切基准算错就整块跑到可视区之外，观感即"完全没有渐隐"。
+   ⚠️ 遮罩绝不能挂在 .card-stack 容器上：容器铺满整宽，会把顶部卡片的
+   两个下圆角连同投影一起糊住，看起来就是"左右也被裁了"。
+   渐变终点用 transparent 而不是某个具体背景色：卡片白色区域由白渐到透明，
+   卡片之外的页面背景保持原样，不会有任何色块边界。 */
+.card-stack-clipped::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(to bottom,
+      rgb(255 255 255 / 0) 45%,
+      rgb(255 255 255 / 0.55) 72%,
+      rgb(255 255 255 / 0.92) 90%,
+      transparent 100%);
+}
+
+/* 堆叠区下方的「承接带」：进一步柔化被硬切的底边。
+   必须是 .card-stack 的兄弟节点 —— 容器自身的伪元素绘制在绝对定位子卡片之下，
+   会被顶部卡片不透明白底完全遮住。作为文档流兄弟节点天然浮在两张卡片之上。
+   默认隐藏，仅当 JS 判定底部卡片溢出（容器带 .card-stack-fading）时才出现。 */
+.card-stack-fade-band {
+  height: 40px;
+  margin-top: -34px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  background: linear-gradient(to bottom,
+      rgb(248 250 252 / 0) 0%,
+      #f8fafc 55%,
+      rgb(248 250 252 / 0) 100%);
+}
+
+.card-stack-fading + .card-stack-fade-band {
+  opacity: 1;
+}
+
+/* ==================== 骨架屏呼吸动画（统计页加载态） ==================== */
+@keyframes skeletonPulse {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 0.8; }
+}
+
+.skeleton-pulse {
+  background-color: #e2e8f0;
+  border-radius: 6px;
+  animation: skeletonPulse 1.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-stack,
+  .card-stack-item {
+    transition-duration: 0.01ms;
+    animation-duration: 0.01ms;
+  }
+  .skeleton-pulse {
+    animation: none;
+    opacity: 0.6;
+  }
+}
