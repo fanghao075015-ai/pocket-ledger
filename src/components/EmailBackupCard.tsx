@@ -11,6 +11,7 @@ import {
 import { flushSyncNow, subscribeSyncState, getPendingSyncCount } from '../services/syncService';
 import {
   clearGithubBackupConfig,
+  clearRemoteNewerHint,
   fetchBackupFromGithub,
   fetchGithubUsername,
   getGithubBackupConfig,
@@ -143,6 +144,7 @@ const EmailBackupCard: React.FC = () => {
     setState({ phase: 'pushingGithub' });
     try {
       const count = await uploadBackupToGithub(ghCfg, { force: true });
+      clearRemoteNewerHint(false);
       setGhState(getGithubBackupState());
       setLastBackup(getLastBackupAt());
       setRemind(false);
@@ -171,6 +173,24 @@ const EmailBackupCard: React.FC = () => {
       setState({ phase: 'idle' });
     } catch (err: any) {
       setState({ phase: 'fail', message: `读取失败：${err?.message ?? '未知错误'}` });
+    }
+  };
+
+  // 云端更新冲突：用云端覆盖本机（合并式，不会删本机独有记录）
+  const handleAcceptRemote = async () => {
+    if (!ghCfg) return;
+    setState({ phase: 'pullingGithub' });
+    try {
+      const remote = await fetchBackupFromGithub(ghCfg);
+      const { inserted, updated } = await restoreFromSnapshot(remote.snapshot as BackupSnapshot);
+      clearRemoteNewerHint(true);
+      setGhState(getGithubBackupState());
+      setState({
+        phase: 'ok',
+        message: `已用云端快照覆盖本机：新增 ${inserted} 条、更新 ${updated} 条（合并式，本机独有的记录保留）。建议重进应用查看数据`,
+      });
+    } catch (err: any) {
+      setState({ phase: 'fail', message: `读取云端失败：${err?.message ?? '未知错误'}` });
     }
   };
 
@@ -375,10 +395,35 @@ const EmailBackupCard: React.FC = () => {
                 </p>
                 <p className="text-xs text-gray-400">
                   上次上传：{ghState.lastUploadAt ? fmtDateTime(ghState.lastUploadAt) : '尚未上传'}
-                  {ghState.lastError && (
+                  {!ghState.remoteNewer && ghState.lastError && (
                     <span className="ml-1.5 text-red-500">（最近失败：{ghState.lastError}）</span>
                   )}
                 </p>
+                {ghState.remoteNewer && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-2">
+                    <p className="text-xs text-amber-800 leading-relaxed">
+                      云端备份比本机新
+                      {ghState.remoteNewer.commitDate ? `（最后写入 ${fmtDateTime(ghState.remoteNewer.commitDate)}）` : ''}
+                      ，已暂停自动上传。要让哪边覆盖哪边？
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        onClick={handleAcceptRemote}
+                        disabled={busy}
+                        className="px-3 py-2 bg-amber-500 text-white rounded-xl text-xs font-medium active:scale-[0.98] transition-all disabled:opacity-50"
+                      >
+                        {state.phase === 'pullingGithub' ? '读取中...' : '用云端覆盖本机'}
+                      </button>
+                      <button
+                        onClick={handlePushGithub}
+                        disabled={busy}
+                        className="px-3 py-2 bg-white border border-amber-300 text-amber-700 rounded-xl text-xs font-medium active:scale-[0.98] transition-all disabled:opacity-50"
+                      >
+                        仍用本机覆盖云端
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div className="grid grid-cols-2 gap-3">
                   <button
                     onClick={handlePushGithub}

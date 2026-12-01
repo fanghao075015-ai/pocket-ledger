@@ -51,6 +51,8 @@ export interface GithubBackupState {
   nextRetryAt?: number;
   /** 跨会话仍待上传的脏标（崩溃/退出后自愈补传） */
   pendingDirty?: boolean;
+  /** 检测到云端比本机新（另一台设备写过），待用户决定用哪边覆盖 */
+  remoteNewer?: { commitDate: string; detectedAt: number };
 }
 
 const readJson = <T,>(key: string): T | null => {
@@ -137,8 +139,11 @@ async function githubFetch(url: string, cfg: GithubBackupConfig, init?: RequestI
 
 /** 空库保护阈值：远端文件大于该体积即认为「云端有真实数据」，1KB 左右的空快照不会触发 */
 const REMOTE_DATA_BYTES = 20 * 1024;
+/** 「本机数据明显更少」判定：远端体积是本机的 1.5 倍以上，且多出 20KB 以上 */
+const OVERWRITE_RATIO = 1.5;
+const OVERWRITE_DELTA_BYTES = 20 * 1024;
 
-export type BackupGuardCode = 'REMOTE_HAS_DATA' | 'REMOTE_NEWER';
+export type BackupGuardCode = 'REMOTE_HAS_DATA' | 'LOCAL_SMALLER' | 'REMOTE_NEWER';
 
 export class BackupGuardError extends Error {
   code: BackupGuardCode;
@@ -147,6 +152,33 @@ export class BackupGuardError extends Error {
     this.name = 'BackupGuardError';
     this.code = code;
   }
+}
+
+/** 远端快照最后一次提交时间（只查 commits，不下文件内容，几 KB） */
+async function fetchRemoteLastCommitDate(cfg: GithubBackupConfig): Promise<number> {
+  const branch = cfg.branch || 'main';
+  const res = await githubFetch(
+    `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(
+      cfg.repo
+    )}/commits?path=${encodeURIComponent(cfg.path)}&sha=${encodeURIComponent(branch)}&per_page=1`,
+    cfg
+  );
+  const list = await res.json();
+  const iso = Array.isArray(list) && list[0]?.commit?.committer?.date ? list[0].commit.committer.date : null;
+  return iso ? new Date(iso).getTime() : 0;
+}
+
+/**
+ * 云端是否比本机新：远端最后提交时间晚于本机上次上传超过容差。
+ * 只发一次几 KB 的 commits 查询，不下载快照内容。
+ */
+async function detectRemoteNewer(cfg: GithubBackupConfig): Promise<{ newer: boolean; commitDate: string }> {
+  const lastUploadAt = getGithubBackupState().lastUploadAt;
+  const remoteAt = await fetchRemoteLastCommitDate(cfg);
+  if (!remoteAt) return { newer: false, commitDate: '' };
+  const localAt = lastUploadAt ? new Date(lastUploadAt).getTime() : 0;
+  const newer = !localAt || remoteAt > localAt + CLOCK_TOLERANCE_MS;
+  return { newer, commitDate: new Date(remoteAt).toISOString() };
 }
 
 /** 本地是否为空库（8 张表都没有数据） */
@@ -168,7 +200,9 @@ function isEmptyLocal(snapshot: any): boolean {
  */
 export async function uploadBackupToGithub(cfg: GithubBackupConfig, opts?: { force?: boolean }): Promise<number> {
   const snapshot = await buildBackupSnapshot();
-  const content = utf8ToBase64(JSON.stringify(snapshot));
+  const json = JSON.stringify(snapshot);
+  const localBytes = new TextEncoder().encode(json).length;
+  const content = utf8ToBase64(json);
   const branch = cfg.branch || 'main';
   const encodedPath = encodeURIComponent(cfg.path).replace(/%2F/g, '/');
   const base = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${encodedPath}`;
@@ -183,13 +217,34 @@ export async function uploadBackupToGithub(cfg: GithubBackupConfig, opts?: { for
     if (meta && typeof meta.size === 'number') remoteSize = meta.size;
   }
 
-  // 空库保护：本机没有任何数据，而云端已有真实备份 → 拒绝自动覆盖
-  if (!opts?.force && isEmptyLocal(snapshot) && remoteSize > REMOTE_DATA_BYTES) {
-    const kb = Math.round(remoteSize / 1024);
-    throw new BackupGuardError(
-      'REMOTE_HAS_DATA',
-      `本机是空库，云端已有约 ${kb}KB 备份。为避免覆盖历史数据，已停止自动上传；请先在「数据备份 → 从 GitHub 恢复」把数据拉回本机`
-    );
+  // 保护零：云端更新。远端最后写入晚于本机上次上传 → 另一台设备写过，先让用户选方向
+  if (!opts?.force) {
+    const { newer, commitDate } = await detectRemoteNewer(cfg);
+    if (newer) {
+      const msg = '云端备份比本机新（另一台设备写过），已暂停上传。请选择「用云端覆盖本机」或「仍用本机覆盖云端」';
+      setState({ remoteNewer: { commitDate, detectedAt: Date.now() }, lastError: msg });
+      throw new BackupGuardError('REMOTE_NEWER', msg);
+    }
+  }
+
+  // 保护一：空库覆盖。本机没有任何数据，而云端已有真实备份 → 拒绝自动覆盖
+  if (!opts?.force && remoteSize > REMOTE_DATA_BYTES) {
+    if (isEmptyLocal(snapshot)) {
+      const kb = Math.round(remoteSize / 1024);
+      throw new BackupGuardError(
+        'REMOTE_HAS_DATA',
+        `本机是空库，云端已有约 ${kb}KB 备份。为避免覆盖历史数据，已停止自动上传；请先在「数据备份 → 从 GitHub 恢复」把数据拉回本机`
+      );
+    }
+    // 保护二：少量/旧数据覆盖更完整的数据。体积是免费拿到的，不需要下载远端内容
+    if (remoteSize > localBytes * OVERWRITE_RATIO && remoteSize - localBytes > OVERWRITE_DELTA_BYTES) {
+      const remoteKb = Math.round(remoteSize / 1024);
+      const localKb = Math.max(1, Math.round(localBytes / 1024));
+      throw new BackupGuardError(
+        'LOCAL_SMALLER',
+        `云端备份约 ${remoteKb}KB，本机当前只有 ${localKb}KB（${snapshot.counts.transactions ?? 0} 笔流水），可能正在用较少的数据覆盖更完整的备份。已暂停自动上传：可先「从 GitHub 恢复」合并，确认要用本机数据覆盖时再点「立即上传快照」`
+      );
+    }
   }
 
   const dateTag = new Date().toISOString().slice(0, 10);
@@ -206,7 +261,7 @@ export async function uploadBackupToGithub(cfg: GithubBackupConfig, opts?: { for
     body: JSON.stringify(body),
   });
 
-  setState({ lastUploadAt: new Date().toISOString(), lastError: null });
+  setState({ lastUploadAt: new Date().toISOString(), lastError: null, remoteNewer: undefined });
   return snapshot.counts.transactions ?? 0;
 }
 
@@ -375,20 +430,17 @@ export function maybeAutoBackupToGithub(): void {
     return;
   }
 
-  // 只在这个时间点下载一次远端内容（几百 KB），不做进每次上传
-  fetchBackupFromGithub(cfg)
-    .then((remote) => {
-      const remoteAt = remote?.snapshot?.exportedAt ? new Date(remote.snapshot.exportedAt).getTime() : 0;
-      if (last && remoteAt && remoteAt > last + CLOCK_TOLERANCE_MS) {
+  // 只查 commits（几 KB），不下载快照内容
+  detectRemoteNewer(cfg)
+    .then(({ newer, commitDate }) => {
+      if (newer) {
         setState({
+          remoteNewer: { commitDate, detectedAt: Date.now() },
           lastError:
-            '云端快照比本机新（另一台设备写过），已暂停自动上传以免互相覆盖。请在「从 GitHub 恢复」合并后再继续',
+            '云端备份比本机新（另一台设备写过），已暂停上传。请选择「用云端覆盖本机」或「仍用本机覆盖云端」',
           nextRetryAt: undefined,
         });
-        console.warn('[github-backup] 检测到云端更新，暂停自动上传', {
-          remoteAt: remote.snapshot.exportedAt,
-          lastUploadAt: new Date(last).toISOString(),
-        });
+        console.warn('[github-backup] 检测到云端更新，暂停自动上传', { commitDate, lastUploadAt: state.lastUploadAt });
         return;
       }
       runSync();
@@ -443,6 +495,13 @@ export async function verifyGithubRepo(cfg: GithubBackupConfig): Promise<void> {
   if (!meta?.permissions?.push) {
     throw new Error('该 Token 对此仓库没有写入权限（Contents: Write）');
   }
+}
+
+/** 冲突已处理（例如刚合并还原过云端快照）→ 清掉提示并重置基准 */
+export function clearRemoteNewerHint(markSynced = false): void {
+  const patch: Partial<GithubBackupState> = { remoteNewer: undefined, lastError: null };
+  if (markSynced) patch.lastUploadAt = new Date().toISOString();
+  setState(patch);
 }
 
 /** 供 UI 展示的「上次 GitHub 备份」时间：与本地下载备份时间取较新者 */
