@@ -135,19 +135,61 @@ async function githubFetch(url: string, cfg: GithubBackupConfig, init?: RequestI
   return res;
 }
 
-/** 把当前数据快照上传到 GitHub，返回流水笔数 */export async function uploadBackupToGithub(cfg: GithubBackupConfig): Promise<number> {
+/** 空库保护阈值：远端文件大于该体积即认为「云端有真实数据」，1KB 左右的空快照不会触发 */
+const REMOTE_DATA_BYTES = 20 * 1024;
+
+export type BackupGuardCode = 'REMOTE_HAS_DATA' | 'REMOTE_NEWER';
+
+export class BackupGuardError extends Error {
+  code: BackupGuardCode;
+  constructor(code: BackupGuardCode, message: string) {
+    super(message);
+    this.name = 'BackupGuardError';
+    this.code = code;
+  }
+}
+
+/** 本地是否为空库（8 张表都没有数据） */
+function isEmptyLocal(snapshot: any): boolean {
+  const c = snapshot?.counts ?? {};
+  return (
+    (c.transactions ?? 0) === 0 &&
+    (c.expenseTypes ?? 0) === 0 &&
+    (c.incomeTypes ?? 0) === 0 &&
+    (c.amountHistory ?? 0) === 0 &&
+    (c.salaryPlans ?? 0) === 0
+  );
+}
+
+/**
+ * 把当前数据快照上传到 GitHub，返回流水笔数。
+ *
+ * @param force 手动上传时传 true，跳过「空库不覆盖远端」保护（仍会二次确认由 UI 负责）
+ */
+export async function uploadBackupToGithub(cfg: GithubBackupConfig, opts?: { force?: boolean }): Promise<number> {
   const snapshot = await buildBackupSnapshot();
   const content = utf8ToBase64(JSON.stringify(snapshot));
   const branch = cfg.branch || 'main';
   const encodedPath = encodeURIComponent(cfg.path).replace(/%2F/g, '/');
   const base = `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${encodedPath}`;
 
-  // 取现有文件 sha（存在则必须带上才能 update）
+  // 取现有文件 sha（存在则必须带上才能 update）；顺带用同一响应的 size 做空库保护，不额外发请求
   let sha: string | undefined;
+  let remoteSize = 0;
   const getRes = await githubFetch(`${base}?ref=${encodeURIComponent(branch)}`, cfg);
   if (getRes.ok) {
     const meta = await getRes.json();
     if (meta && typeof meta.sha === 'string') sha = meta.sha;
+    if (meta && typeof meta.size === 'number') remoteSize = meta.size;
+  }
+
+  // 空库保护：本机没有任何数据，而云端已有真实备份 → 拒绝自动覆盖
+  if (!opts?.force && isEmptyLocal(snapshot) && remoteSize > REMOTE_DATA_BYTES) {
+    const kb = Math.round(remoteSize / 1024);
+    throw new BackupGuardError(
+      'REMOTE_HAS_DATA',
+      `本机是空库，云端已有约 ${kb}KB 备份。为避免覆盖历史数据，已停止自动上传；请先在「数据备份 → 从 GitHub 恢复」把数据拉回本机`
+    );
   }
 
   const dateTag = new Date().toISOString().slice(0, 10);
@@ -277,6 +319,13 @@ async function doSync(): Promise<void> {
     setState({ pendingDirty: false, nextRetryAt: undefined });
     console.log('[github-backup] 自动备份完成', { count });
   } catch (err: any) {
+    // 保护类错误（空库 / 云端更新）不是临时故障，重试也不会成功，直接停手等用户处理
+    if (err instanceof BackupGuardError) {
+      dirty = false;
+      setState({ lastError: err.message, pendingDirty: false, nextRetryAt: undefined });
+      console.warn('[github-backup] 已暂停自动上传:', err.code, err.message);
+      return;
+    }
     setState({ lastError: err?.message ?? '未知错误', nextRetryAt: Date.now() + RETRY_MS });
     console.warn('[github-backup] 自动备份失败（不影响本地数据），1 小时后随下次触发重试:', err);
     // 失败保留脏标；若页面仍开着，1h 后再试一次
@@ -290,22 +339,65 @@ async function doSync(): Promise<void> {
   }
 }
 
-/** App 启动时调用：恢复跨会话遗留的脏标（崩溃/退出自愈），满足条件立即静默补传 */
+/** 距上次成功上传超过该时长，启动时才下载远端快照做一次冲突检测（避免每次上传都拉内容） */
+const CONFLICT_CHECK_AFTER_MS = 30 * 60 * 1000;
+/** 远端 exportedAt 比本机 lastUploadAt 新出这个容差，才认定「另一台设备写过」 */
+const CLOCK_TOLERANCE_MS = 60 * 1000;
+
+/**
+ * App 启动时调用：恢复跨会话遗留的脏标（崩溃/退出自愈），满足条件立即静默补传。
+ *
+ * 启动时如果距上次上传已超过 30 分钟，先拉一次远端快照比对 exportedAt：
+ * 云端比本机新 → 认定另一台设备写过，暂停自动上传（交给用户决定），避免互相覆盖。
+ */
 export function maybeAutoBackupToGithub(): void {
   const cfg = getGithubBackupConfig();
   if (!cfg) return;
   const state = getGithubBackupState();
-  if (state.pendingDirty) {
-    dirty = true;
-    doSync().catch(() => {});
+  const last = state.lastUploadAt ? new Date(state.lastUploadAt).getTime() : 0;
+
+  const needCheck = !last || Date.now() - last > CONFLICT_CHECK_AFTER_MS;
+  const runSync = () => {
+    if (state.pendingDirty) {
+      dirty = true;
+      doSync().catch(() => {});
+      return;
+    }
+    // 兜底：超过 20h 从未成功上传过（期间可能漏标），强制补传一次 —— 等效「每天至少一次」
+    if (!last || Date.now() - last > 20 * 60 * 60 * 1000) {
+      dirty = true;
+      doSync().catch(() => {});
+    }
+  };
+
+  if (!needCheck || cfg.autoSync === false) {
+    runSync();
     return;
   }
-  // 兜底：超过 20h 从未成功上传过（期间可能漏标），强制补传一次 —— 等效「每天至少一次」
-  const last = state.lastUploadAt ? new Date(state.lastUploadAt).getTime() : 0;
-  if (!last || Date.now() - last > 20 * 60 * 60 * 1000) {
-    dirty = true;
-    doSync().catch(() => {});
-  }
+
+  // 只在这个时间点下载一次远端内容（几百 KB），不做进每次上传
+  fetchBackupFromGithub(cfg)
+    .then((remote) => {
+      const remoteAt = remote?.snapshot?.exportedAt ? new Date(remote.snapshot.exportedAt).getTime() : 0;
+      if (last && remoteAt && remoteAt > last + CLOCK_TOLERANCE_MS) {
+        setState({
+          lastError:
+            '云端快照比本机新（另一台设备写过），已暂停自动上传以免互相覆盖。请在「从 GitHub 恢复」合并后再继续',
+          nextRetryAt: undefined,
+        });
+        console.warn('[github-backup] 检测到云端更新，暂停自动上传', {
+          remoteAt: remote.snapshot.exportedAt,
+          lastUploadAt: new Date(last).toISOString(),
+        });
+        return;
+      }
+      runSync();
+    })
+    .catch((err) => {
+      // 网络/权限问题不阻断常规补传，交给正常上传的错误处理提示
+      console.warn('[github-backup] 启动冲突检测跳过:', err?.message);
+      runSync();
+    });
 }
 
 /**

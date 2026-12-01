@@ -135,9 +135,14 @@ const EmailBackupCard: React.FC = () => {
 
   const handlePushGithub = async () => {
     if (!ghCfg) return;
+    // 手动上传允许覆盖云端，但必须二次确认
+    const ok = window.confirm(
+      '将用本机当前数据整体覆盖云端快照（GitHub 上只保留最新一份）。\n如果本机数据可能是空的或不完整，建议先去 GitHub 网页确认历史版本。继续上传吗？'
+    );
+    if (!ok) return;
     setState({ phase: 'pushingGithub' });
     try {
-      const count = await uploadBackupToGithub(ghCfg);
+      const count = await uploadBackupToGithub(ghCfg, { force: true });
       setGhState(getGithubBackupState());
       setLastBackup(getLastBackupAt());
       setRemind(false);
