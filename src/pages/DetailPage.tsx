@@ -295,10 +295,17 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
   //      保证首帧就有正确裁切（不依赖 rAF）。
   useLayoutEffect(() => {
     if (activeTab !== 'statistics') return;
-    const container = stackRef.current;
-    if (!container) return;
+
+    // ⚠️ 卡片是异步渲染的（骨架屏 → 真卡片 / 数据到达后才有列表）。
+    // 之前这里直接 `const container = stackRef.current; if (!container) return;`，
+    // 首次挂载时骨架屏还在、容器不存在 → 直接 return；而依赖数组（数据长度等）之后
+    // 可能一文不变 → effect 再也不会跑 → 容器高度永远为 0、底部卡片不裁剪，
+    // 观感就是「两张卡片直接叠在一起、长的那张把尾巴整片露出来」。
+    // 所以改成：拿不到节点就短间隔重试，直到绑定成功（最多约 8s）。
+    let container: HTMLElement | null = null;
 
     const measure = () => {
+      if (!container) return;
       const bottomCard = container.querySelector<HTMLElement>('.card-stack-bottom');
       const topCard = container.querySelector<HTMLElement>('.card-stack-top');
       const header = bottomCard?.firstElementChild as HTMLElement | null;
@@ -358,10 +365,13 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
       });
     };
 
-    // 首次（及每次依赖变化）同步测量，保证绘制前就有正确裁切
-    measure();
-
     let rafId = 0;
+    let retryTimer = 0;
+    let tries = 0;
+    let ro: ResizeObserver | null = null;
+    let mo: MutationObserver | null = null;
+    let disposed = false;
+
     const scheduleMeasure = () => {
       // 合并同一帧内的多次尺寸变化，并跳出 RO 当前投递周期
       if (rafId) cancelAnimationFrame(rafId);
@@ -371,21 +381,45 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
       });
     };
 
-    const ro = new ResizeObserver(scheduleMeasure);
-    // 只观察卡片内部的内容层：卡片根节点与容器的高度都是 measure() 的输出，
-    // 把它们放进观察集等于「自己改自己 → 自己观察自己」，必然成环
-    const observed: HTMLElement[] = [];
-    container
-      .querySelectorAll<HTMLElement>('.card-stack-item > *')
-      .forEach(el => {
-        observed.push(el);
-        ro.observe(el);
-      });
-    console.log('[card-stack] RO 观察内容节点数:', observed.length, '（容器与卡片根不观察，防自激循环）');
+    // 绑定容器 + 建立观察：只观察卡片内部的内容层——卡片根节点与容器的高度都是
+    // measure() 的输出，把它们放进观察集等于「自己改自己 → 自己观察自己」，必然成环
+    const bind = (): boolean => {
+      const el = stackRef.current;
+      if (!el) return false;
+      if (el.querySelectorAll('.card-stack-item').length < 2) return false;
+      container = el;
+      measure();
+      ro = new ResizeObserver(scheduleMeasure);
+      el.querySelectorAll<HTMLElement>('.card-stack-item > *').forEach(node => ro!.observe(node));
+      // 数据到达后分类/排行榜行是「整块新增」的子节点，既不在 RO 观察集里、
+      // 也不改变已观察节点的高度（父容器 flex 时高度由卡片自身撑开），
+      // 只靠 RO 会漏掉这类变化 → 裁切线停在旧值。故再挂一个结构观察兜底。
+      // ⚠️ 只监听 childList/characterData，绝不监听 attributes——
+      // measure() 自己就在写 class 与 style，监听 attributes 必然自激成环。
+      mo = new MutationObserver(scheduleMeasure);
+      mo.observe(el, { childList: true, subtree: true, characterData: true });
+      console.log('[card-stack] 已绑定容器并观察内容节点:', el.querySelectorAll('.card-stack-item > *').length);
+      return true;
+    };
+
+    const tryBind = () => {
+      if (disposed || bind()) return;
+      // 约 8s 内每 150ms 重试一次：骨架屏切真卡片、数据异步到达都能覆盖
+      if (tries++ > 50) {
+        console.warn('[card-stack] 重试绑定超时，堆叠测高未启用');
+        return;
+      }
+      retryTimer = window.setTimeout(tryBind, 150);
+    };
+
+    tryBind();
 
     return () => {
+      disposed = true;
       if (rafId) cancelAnimationFrame(rafId);
-      ro.disconnect();
+      if (retryTimer) clearTimeout(retryTimer);
+      ro?.disconnect();
+      mo?.disconnect();
     };
   }, [stackTop, activeTab, viewMode, isChartOpen, expenseRanking?.length, stackMeasureTick]);
 
