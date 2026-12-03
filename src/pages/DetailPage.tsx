@@ -293,41 +293,55 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
   //   ② RO 回调不直接执行 measure，而是 rAF 推到下一个渲染帧，跳出当前投递周期。
   //      注意 rAF 在隐藏 iframe 里会被节流，所以 React 依赖变化时仍同步 measure 一次，
   //      保证首帧就有正确裁切（不依赖 rAF）。
+  // 观察器绑定：容器节点变化（骨架屏 ↔ 真卡片、切换视图重挂载）时重建
+  const stackBindRef = useRef<{ el: HTMLElement; ro: ResizeObserver; mo: MutationObserver } | null>(null);
+
   useLayoutEffect(() => {
-    if (activeTab !== 'statistics') return;
+    // ⚠️ 这里故意不挂依赖数组，每次 render 后都同步测一次。
+    // 原因：切换「本月小结 / 今日小结」时整块卡片会先卸载（骨架屏）再挂载新节点，
+    // 依赖数组里的值（viewMode 等）在卸载后不再变化 → effect 不会重跑 →
+    // 新容器永远等不到测高，style.height 与 --stack-offset 保持为空、裁切失效，
+    // 观感就是「短卡片压着长卡片，长卡片整条尾巴从下面露出来」。
+    // 每次 render 重跑的代价可忽略：读取 + 仅在数值变化时写 style。
+    const teardown = () => {
+      stackBindRef.current?.ro.disconnect();
+      stackBindRef.current?.mo.disconnect();
+      stackBindRef.current = null;
+    };
 
-    // ⚠️ 卡片是异步渲染的（骨架屏 → 真卡片 / 数据到达后才有列表）。
-    // 之前这里直接 `const container = stackRef.current; if (!container) return;`，
-    // 首次挂载时骨架屏还在、容器不存在 → 直接 return；而依赖数组（数据长度等）之后
-    // 可能一文不变 → effect 再也不会跑 → 容器高度永远为 0、底部卡片不裁剪，
-    // 观感就是「两张卡片直接叠在一起、长的那张把尾巴整片露出来」。
-    // 所以改成：拿不到节点就短间隔重试，直到绑定成功（最多约 8s）。
-    let container: HTMLElement | null = null;
+    if (activeTab !== 'statistics') {
+      teardown();
+      return;
+    }
+    const container = stackRef.current;
+    if (!container || container.querySelectorAll('.card-stack-item').length < 2) {
+      // 骨架屏阶段容器还不存在/不完整：直接返回，下一次 render 会再来一次
+      return;
+    }
 
-    const measure = () => {
-      if (!container) return;
-      const bottomCard = container.querySelector<HTMLElement>('.card-stack-bottom');
-      const topCard = container.querySelector<HTMLElement>('.card-stack-top');
+    const measure = (el: HTMLElement) => {
+      const bottomCard = el.querySelector<HTMLElement>('.card-stack-bottom');
+      const topCard = el.querySelector<HTMLElement>('.card-stack-top');
       const header = bottomCard?.firstElementChild as HTMLElement | null;
       if (!bottomCard || !topCard || !header) return;
       const padTop = parseFloat(getComputedStyle(bottomCard).paddingTop) || 0;
       const headerGap = parseFloat(getComputedStyle(header).marginBottom) || 0;
       const offset = Math.round(padTop + header.offsetHeight + headerGap);
-      container.style.setProperty('--stack-offset', `${offset}px`);
+      el.style.setProperty('--stack-offset', `${offset}px`);
       // 容器高度 = offset + 顶部卡片高度（绝对定位卡片脱离文档流，必须手动撑高）。
       const topSpan = offset + topCard.offsetHeight;
       // 仅在数值真正变化时写 style，避免无谓的尺寸写入触发额外观察
       const nextHeight = `${topSpan}px`;
-      if (container.style.height !== nextHeight) {
+      if (el.style.height !== nextHeight) {
         // ⚠️ .card-stack 带 transition:height 0.5s。JS 写入新高度会走这段缓动，
         // 而柱状图 framer-motion 动画结束触发本次重测后，内容层已稳定、RO 不再回调，
         // 没有第二次 measure 来"追平"——容器就永久停在缓动中途读到的偏矮快照上，
         // 表现为排行榜最后一行被底部导航栏切掉半截。故写入前临时关掉 height 过渡，
         // 写完强制回流读取一次再恢复，保证测高写入是瞬时的、不拖尾。
-        container.style.transition = 'none';
-        container.style.height = nextHeight;
-        void container.offsetHeight; // 强制同步布局，让上面的 height 立即生效
-        container.style.removeProperty('transition');
+        el.style.transition = 'none';
+        el.style.height = nextHeight;
+        void el.offsetHeight; // 强制同步布局，让上面的 height 立即生效
+        el.style.removeProperty('transition');
       }
       // 底部卡片比顶部卡片高时，多出来的「尾巴」会从顶部卡片下方露出来。
       // 解法：给底部卡片自身限高（裁掉溢出部分），由 CSS 在可见框底部叠渐隐遮罩。
@@ -352,76 +366,49 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
         bottomCard.style.removeProperty('--stack-clip');
       }
       // 承接带是容器的兄弟节点，靠容器上的这个标记控制显隐
-      container.classList.toggle('card-stack-fading', shouldClip);
-      console.log('[card-stack] measure 完成', {
-        offset,
-        topCardH: topCard.offsetHeight,
-        naturalBottomH,
-        containerHeight: nextHeight,
-        // 写入时是否临时关掉了 height 过渡：true 表示本次为瞬时写入、不拖尾
-        transitionSuppressed: container.style.height === nextHeight,
-        shouldClip,
-        tick: stackMeasureTick,
-      });
+      el.classList.toggle('card-stack-fading', shouldClip);
     };
 
     let rafId = 0;
-    let retryTimer = 0;
-    let tries = 0;
-    let ro: ResizeObserver | null = null;
-    let mo: MutationObserver | null = null;
-    let disposed = false;
-
     const scheduleMeasure = () => {
       // 合并同一帧内的多次尺寸变化，并跳出 RO 当前投递周期
       if (rafId) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
         rafId = 0;
-        measure();
+        const el = stackRef.current;
+        if (el) measure(el);
       });
     };
 
-    // 绑定容器 + 建立观察：只观察卡片内部的内容层——卡片根节点与容器的高度都是
-    // measure() 的输出，把它们放进观察集等于「自己改自己 → 自己观察自己」，必然成环
-    const bind = (): boolean => {
-      const el = stackRef.current;
-      if (!el) return false;
-      if (el.querySelectorAll('.card-stack-item').length < 2) return false;
-      container = el;
-      measure();
-      ro = new ResizeObserver(scheduleMeasure);
-      el.querySelectorAll<HTMLElement>('.card-stack-item > *').forEach(node => ro!.observe(node));
+    // 容器节点变了（重新挂载）才重建观察器
+    if (stackBindRef.current?.el !== container) {
+      teardown();
+      const ro = new ResizeObserver(scheduleMeasure);
       // 数据到达后分类/排行榜行是「整块新增」的子节点，既不在 RO 观察集里、
-      // 也不改变已观察节点的高度（父容器 flex 时高度由卡片自身撑开），
-      // 只靠 RO 会漏掉这类变化 → 裁切线停在旧值。故再挂一个结构观察兜底。
+      // 也不改变已观察节点的高度，只靠 RO 会漏掉这类变化 → 再挂结构观察兜底。
       // ⚠️ 只监听 childList/characterData，绝不监听 attributes——
       // measure() 自己就在写 class 与 style，监听 attributes 必然自激成环。
-      mo = new MutationObserver(scheduleMeasure);
-      mo.observe(el, { childList: true, subtree: true, characterData: true });
-      console.log('[card-stack] 已绑定容器并观察内容节点:', el.querySelectorAll('.card-stack-item > *').length);
-      return true;
-    };
+      const mo = new MutationObserver(scheduleMeasure);
+      mo.observe(container, { childList: true, subtree: true, characterData: true });
+      stackBindRef.current = { el: container, ro, mo };
+    }
 
-    const tryBind = () => {
-      if (disposed || bind()) return;
-      // 约 8s 内每 150ms 重试一次：骨架屏切真卡片、数据异步到达都能覆盖
-      if (tries++ > 50) {
-        console.warn('[card-stack] 重试绑定超时，堆叠测高未启用');
-        return;
-      }
-      retryTimer = window.setTimeout(tryBind, 150);
-    };
+    // 每次 render 刷新 RO 观察集：只观察卡片内部的真实内容层。
+    // 卡片根与容器本身的高度正是 measure() 的输出，放进观察集等于自己改自己。
+    const ro = stackBindRef.current.ro;
+    ro.disconnect();
+    container.querySelectorAll<HTMLElement>('.card-stack-item > *').forEach(node => ro.observe(node));
 
-    tryBind();
+    // 依赖变化/重挂载后立即同步测一次，保证首帧就正确（不等 rAF）
+    measure(container);
+  });
 
-    return () => {
-      disposed = true;
-      if (rafId) cancelAnimationFrame(rafId);
-      if (retryTimer) clearTimeout(retryTimer);
-      ro?.disconnect();
-      mo?.disconnect();
-    };
-  }, [stackTop, activeTab, viewMode, isChartOpen, expenseRanking?.length, stackMeasureTick]);
+  // 组件卸载时断开观察器
+  useEffect(() => () => {
+    stackBindRef.current?.ro.disconnect();
+    stackBindRef.current?.mo.disconnect();
+    stackBindRef.current = null;
+  }, []);
 
   const handleStackClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
