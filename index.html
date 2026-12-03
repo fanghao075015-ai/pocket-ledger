@@ -17,7 +17,9 @@
       margin: 0;
       padding: 0;
       width: 100%;
-      height: 100%;
+      /* 用 min-height 而非 height：height:100% 会把 body 钉死成一屏高，
+         iOS/PWA 下内容超出一屏后页面无法滚动，底部 fixed 导航看起来"卡"在中间 */
+      min-height: 100%;
     }
     html.light, html.light body {
       background-color: #ffffff !important;

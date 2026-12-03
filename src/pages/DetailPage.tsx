@@ -1880,7 +1880,7 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
                       setChartStartDate(`${year}-${month}-01`);
                       setChartEndDate(`${endYear}-${endMonth}-${endDay}`);
                     }}
-                    className="px-3 py-2 bg-indigo-50 text-indigo-600 rounded-xl text-xs font-medium hover:bg-indigo-100 active:bg-indigo-200 transition-colors whitespace-nowrap"
+                    className="shrink-0 px-3 py-2 bg-indigo-50 text-indigo-600 rounded-xl text-xs font-medium hover:bg-indigo-100 active:bg-indigo-200 transition-colors whitespace-nowrap"
                   >
                     看上月
                   </button>
@@ -1888,14 +1888,14 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
                     type="date"
                     value={chartStartDate}
                     onChange={(e) => setChartStartDate(e.target.value)}
-                    className="w-28 bg-gray-50 rounded-xl px-2 py-2 text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-violet-500/20 border border-gray-100"
+                    className="flex-1 min-w-0 bg-gray-50 rounded-xl px-2 py-2 text-base text-gray-800 focus:outline-none focus:ring-2 focus:ring-violet-500/20 border border-gray-100"
                   />
                   <span className="text-xs text-gray-400">至</span>
                   <input
                     type="date"
                     value={chartEndDate}
                     onChange={(e) => setChartEndDate(e.target.value)}
-                    className="w-28 bg-gray-50 rounded-xl px-2 py-2 text-xs text-gray-800 focus:outline-none focus:ring-2 focus:ring-violet-500/20 border border-gray-100"
+                    className="flex-1 min-w-0 bg-gray-50 rounded-xl px-2 py-2 text-base text-gray-800 focus:outline-none focus:ring-2 focus:ring-violet-500/20 border border-gray-100"
                   />
                 </div>
 
