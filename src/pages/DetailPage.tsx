@@ -1884,19 +1884,33 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
                   >
                     看上月
                   </button>
-                  <input
-                    type="date"
-                    value={chartStartDate}
-                    onChange={(e) => setChartStartDate(e.target.value)}
-                    className="flex-1 min-w-0 bg-gray-50 rounded-xl px-2 py-2 text-base text-gray-800 focus:outline-none focus:ring-2 focus:ring-violet-500/20 border border-gray-100"
-                  />
+                  <div className="relative flex-1 min-w-0">
+                    <div className="bg-gray-50 rounded-xl px-2 py-2 text-xs text-gray-800 text-center border border-gray-100 truncate">
+                      {chartStartDate ? chartStartDate.replace(/-/g, '/') : '开始日期'}
+                    </div>
+                    <input
+                      type="date"
+                      aria-label="开始日期"
+                      value={chartStartDate}
+                      onChange={(e) => setChartStartDate(e.target.value)}
+                      className="absolute inset-0 w-full h-full opacity-0"
+                      style={{ fontSize: '16px' }}
+                    />
+                  </div>
                   <span className="text-xs text-gray-400">至</span>
-                  <input
-                    type="date"
-                    value={chartEndDate}
-                    onChange={(e) => setChartEndDate(e.target.value)}
-                    className="flex-1 min-w-0 bg-gray-50 rounded-xl px-2 py-2 text-base text-gray-800 focus:outline-none focus:ring-2 focus:ring-violet-500/20 border border-gray-100"
-                  />
+                  <div className="relative flex-1 min-w-0">
+                    <div className="bg-gray-50 rounded-xl px-2 py-2 text-xs text-gray-800 text-center border border-gray-100 truncate">
+                      {chartEndDate ? chartEndDate.replace(/-/g, '/') : '结束日期'}
+                    </div>
+                    <input
+                      type="date"
+                      aria-label="结束日期"
+                      value={chartEndDate}
+                      onChange={(e) => setChartEndDate(e.target.value)}
+                      className="absolute inset-0 w-full h-full opacity-0"
+                      style={{ fontSize: '16px' }}
+                    />
+                  </div>
                 </div>
 
                 {chartData.length > 0 ? (
