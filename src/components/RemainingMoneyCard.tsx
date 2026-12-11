@@ -9,10 +9,6 @@ import {
   computeLatestEstimatedRemaining,
   getCachedEstimatedRemaining,
   subscribeEstimatedRemaining,
-  getExactPeriodRange,
-  setExactPeriodRange,
-  subscribeExactPeriodRange,
-  type ExactPeriodRange,
 } from '../services/dataService';
 import { markGithubBackupDirty } from '../services/githubBackupService';
 import { calcEstimatedRemaining } from '../utils/dateUtils';
@@ -26,16 +22,7 @@ const toLocalDateTimeString = (iso: string): string => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 };
 
-/** 区间标签展示用：MM-DD HH:mm:ss */
-const formatPeriodTime = (value: string | null): string => {
-  if (!value) return '至今';
-  const d = new Date(value);
-  if (isNaN(d.getTime())) return value;
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-};
-
-const RemainingMoneyCard: React.FC<{ onRevealSummary?: () => void }> = ({ onRevealSummary }) => {
+const RemainingMoneyCard: React.FC = () => {
   const [remainingMoneyInput, setRemainingMoneyInput] = useState('');
   const [isRemainingExpanded, setIsRemainingExpanded] = useState(false);
   const [remainingMoneyList, setRemainingMoneyList] = useState<RemainingMoney[]>([]);
@@ -47,14 +34,6 @@ const RemainingMoneyCard: React.FC<{ onRevealSummary?: () => void }> = ({ onReve
   const [isSubmittingRemaining, setIsSubmittingRemaining] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [isHistoryModalOpen, setIsHistoryModalOpen] = useState(false);
-  // 「本期精确区间」：点历史记录注入，下方「本月小结」卡片订阅后按该区间统计。
-  // 只存活在 dataService 模块级状态里（不落盘、不设 TTL），退出方式是再点同一条或点标签上的 ✕。
-  const [activeRange, setActiveRange] = useState(() => getExactPeriodRange());
-
-  useEffect(
-    () => subscribeExactPeriodRange((range) => setActiveRange(range)),
-    []
-  );
 
   // 初始化加载：本地缓存只作「首帧占位」，绝不短路回源。
   // ⚠️ 铁律「以云端为准」：本组件原先在挂载时一旦读到非空的 cache:remaining_money
@@ -153,42 +132,19 @@ const RemainingMoneyCard: React.FC<{ onRevealSummary?: () => void }> = ({ onReve
   };
 
   /**
-   * 由第 index 条记录推导「本期精确区间」。
+   * 由第 index 条记录推导「该期到下一期」的时间窗，仅用于算这条记录的预计剩余金额。
    * 列表按 submitted_at 倒序，故上界取 index-1（更晚的那一笔）的提交时间；
    * index 0（最新一期）无上界，开放至当前时刻。
+   * （历史上这段区间还兼作「本期视图」的统计区间，该视图已下架，现在只剩这一个用途。）
    */
-  const buildRangeFor = (rb: RemainingMoney, index: number): ExactPeriodRange | null => {
+  const buildRangeFor = (rb: RemainingMoney, index: number): { startTime: string; endTime: string | null } | null => {
     const startTime = rb.submitted_at;
     if (!startTime) return null;
     const nextUp = index > 0 ? remainingMoneyList[index - 1]?.submitted_at : undefined;
     return {
       startTime,
       endTime: nextUp ? nextUp : null,
-      budgetId: rb.id,
     };
-  };
-
-  /**
-   * 点某条 → 应用该期区间、收起弹窗，并把「本月小结」翻到堆叠顶层，让用户直接看到本期筛选结果。
-   * 再点同一条 → 退出。
-   *
-   * 【为什么要手动关弹窗 + 主动置顶】
-   * 历史记录是 fixed 遮罩（z-index 80），会整块盖住统计页卡片；而本月小结与预计剩余金额
-   * 是扑克牌式堆叠的两张卡，默认顶层是「预计剩余金额」。只关弹窗不置顶的话，
-   * 用户看到的仍是原卡片，本期标签条藏在被压住的那张里，观感即「点了没反应」。
-   * stackTop 由 DetailPage 持有，这里通过 onRevealSummary 回调单向通知，避免跨层 state。
-   */
-  const handleToggleExactPeriod = (rb: RemainingMoney, index: number) => {
-    const current = getExactPeriodRange();
-    if (current && current.budgetId === rb.id) {
-      setExactPeriodRange(null);
-      return;
-    }
-    const range = buildRangeFor(rb, index);
-    if (!range) return;
-    setExactPeriodRange(range);
-    setIsHistoryModalOpen(false);
-    onRevealSummary?.();
   };
 
   const fetchEstimatedRemainingMap = async () => {
@@ -505,26 +461,13 @@ const RemainingMoneyCard: React.FC<{ onRevealSummary?: () => void }> = ({ onReve
                   remainingMoneyList.map((rb, index) => {
                     const estimated = estimatedRemainingMap[rb.id];
                     const isLatest = index === 0;
-                    const range = buildRangeFor(rb, index);
-                    const isActive = !!activeRange && activeRange.budgetId === rb.id;
                     return (
                       <div
                         key={rb.id}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => handleToggleExactPeriod(rb, index)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            handleToggleExactPeriod(rb, index);
-                          }
-                        }}
-                        className={`rounded-2xl p-4 flex items-center justify-between cursor-pointer transition-all ${
-                          isActive
-                            ? 'bg-indigo-100 border-2 border-indigo-400 ring-2 ring-indigo-200'
-                            : isLatest
-                            ? 'bg-indigo-50 border-2 border-indigo-200 hover:border-indigo-300'
-                            : 'bg-gray-50 hover:bg-gray-100'
+                        className={`rounded-2xl p-4 flex items-center justify-between ${
+                          isLatest
+                            ? 'bg-indigo-50 border-2 border-indigo-200'
+                            : 'bg-gray-50'
                         }`}
                       >
                         <div className="flex-1 min-w-0">
@@ -548,15 +491,6 @@ const RemainingMoneyCard: React.FC<{ onRevealSummary?: () => void }> = ({ onReve
                           <div className={`text-xs ${isLatest ? 'text-indigo-400' : 'text-gray-400'}`}>
                             {new Date(rb.submitted_at || '').toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                           </div>
-                          {/* 本期区间提示：点击即在下方「本月小结」卡片按该区间统计 */}
-                          {range && (
-                            <div className={`mt-1.5 text-[11px] font-medium flex items-center gap-1 ${isActive ? 'text-indigo-600' : 'text-gray-400'}`}>
-                              <i className={`fas ${isActive ? 'fa-eye' : 'fa-hand-pointer'} text-[9px]`}></i>
-                              <span className="truncate">
-                                {isActive ? '正在查看本期 · 点击退出' : `查看本期 ${formatPeriodTime(range.startTime)} → ${formatPeriodTime(range.endTime)}`}
-                              </span>
-                            </div>
-                          )}
                         </div>
                         <button
                           onClick={(e) => { e.stopPropagation(); handleDeleteRemainingMoney(rb.id); }}

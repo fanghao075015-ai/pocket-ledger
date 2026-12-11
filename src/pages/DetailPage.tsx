@@ -39,7 +39,7 @@ import {
   matchAmountKeyword,
   type StatsAggregateResult,
 } from '../services/dataService';
-import { useExactPeriodView } from '../hooks/useExactPeriodView';
+
 import {
   appStore,
 } from '../services/appStore';
@@ -530,24 +530,7 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
   });
   const [chartData, setChartData] = useState<{ date: string; cash: number; nonCash: number }[]>([]);
 
-  // ---------- 本期视图（由「预计剩余金额 → 历史记录」点击注入的临时视角）----------
-  // 状态、拉数、排序重排、标签文案与下钻边界全部收口在 useExactPeriodView，
-  // 本文件只消费返回值 —— 避免同一套判定散落在渲染层各处导致漏改（曾因此出现
-  // 「顶部 ¥105、点开明细只有 ¥100.5」的金额对不上）。
-  const exact = useExactPeriodView({
-    rankingSortBy,
-    // 弹窗关闭后必须把被压住的本月小结卡片翻到顶层，否则观感即「点了没反应」
-    onActiveChange: (active) => {
-      if (active) bringStackCardToTop('summary');
-    },
-    // 退出后交回日粒度链路：清空选中日 + 重取图表与本月小结数字
-    onExit: () => {
-      setSelectedChartDate(null);
-      fetchChartData();
-      fetchSummaryData();
-    },
-    onError: setSummaryError,
-  });
+  
 
   // ---------- 详情弹窗状态 ----------
   const [detailModal, setDetailModal] = useState<{
@@ -795,19 +778,13 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
         // 更新本地 state（即使 Store 已有数据，也确保 state 同步）
         setExpenseTypes(typesResult.expense);
         setIncomeTypes(typesResult.income);
-        // 本期视图激活时顶部数字与排行榜由 Hook 的 summary / ranking 驱动，
-        // 这里若继续覆盖会把「本期」视图刷成日粒度的旧值。
-        if (exact.isCurrent()) {
-          exact.retry();
-        } else {
-          setTotalIncome(statsResult.income || 0);
-          setTotalCash(statsResult.cashExpense || 0);
-          setTotalNonCash(statsResult.nonCashExpense || 0);
-          setDailyExpenseRanking(statsResult.dailyRanking || []);
-          setExpenseRanking(statsResult.ranking || []);
-          setSummaryStatus('ready');
-          setSummaryError(null);
-        }
+        setTotalIncome(statsResult.income || 0);
+        setTotalCash(statsResult.cashExpense || 0);
+        setTotalNonCash(statsResult.nonCashExpense || 0);
+        setDailyExpenseRanking(statsResult.dailyRanking || []);
+        setExpenseRanking(statsResult.ranking || []);
+        setSummaryStatus('ready');
+        setSummaryError(null);
       } catch (error) {
         console.error('统计页初始化加载失败:', error);
         setSummaryStatus('error');
@@ -856,7 +833,6 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
     () =>
       subscribeStatsAggregate((result, paramsKey) => {
         if (paramsKey !== statsParamsKeyRef.current) return;
-        if (exact.isCurrent()) return; // 本期视图由 Hook 驱动，日粒度链路不得覆盖
         if (!result) {
           // null 的语义是「作废」（请求失败），不是「本月没有数据」。
           // 保留当前已渲染的数字，仅提示可重试 —— 绝不能刷成 ¥0。
@@ -880,7 +856,6 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
           setExpenseTypes(result.expenseTypes);
         }
       }),
-    // exact 的 isCurrent 走 ref 语义稳定，不放进依赖以免每次状态变化都退订重订
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
@@ -1342,9 +1317,6 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
   }, [viewMode, chartStartDate, chartEndDate, selectedChartDate]);
 
   const fetchSummaryData = async () => {
-    // 本期视图激活时顶部数字由 Hook 的 summary 驱动，日粒度链路必须完全短路：
-    // 既不发请求，也不覆盖 summaryStatus（否则会把本期视图刷成加载中/旧值）。
-    if (exact.isCurrent()) return;
     // 竞态防护：快速切换视图/日期时，只允许最后一次请求的结果落到 state
     const requestId = ++summaryRequestIdRef.current;
     setSummaryStatus('loading');
@@ -1458,9 +1430,6 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
 
   const fetchChartData = async () => {
     if (!chartStartDate || !chartEndDate) return;
-    // 本期视图下柱状图被隐藏（按天建桶的结构无法表达时刻），
-    // 不必为看不见的图占用一次出网额度。
-    if (exact.isCurrent()) return;
 
     const paramsKey = JSON.stringify({ chartStartDate, chartEndDate });
 
@@ -1496,8 +1465,6 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
 
   useEffect(() => {
     if (!isInitializedRef.current) return;
-    // 排行榜由日粒度链路计算；本期视图激活时它由 Hook 的 ranking 驱动，必须整体短路
-    if (exact.isCurrent()) return;
 
     // rankingSortBy 单独变化时只做本地重排，绝不重新请求
     if (!selectedChartDate) {
@@ -1721,7 +1688,7 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
 
         {activeTab === 'statistics' && !showStatsSkeleton && (
         <>
-          <RemainingMoneyCard onRevealSummary={() => bringStackCardToTop('summary')} />
+          <RemainingMoneyCard />
 
           {/* 扑克牌式堆叠容器：两张卡片绝对定位叠放，点击底部卡片切换上下层 */}
           <div ref={stackRef} className="card-stack relative mt-3" onClick={handleStackClick}>
@@ -1735,10 +1702,8 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-1">
                 <h4
-                  className={`text-sm font-semibold text-gray-800 transition-colors flex items-center gap-2 ${viewMode === 'monthly' && !exact.active ? 'cursor-pointer hover:text-indigo-600' : ''}`}
+                  className={`text-sm font-semibold text-gray-800 transition-colors flex items-center gap-2 ${viewMode === 'monthly' ? 'cursor-pointer hover:text-indigo-600' : ''}`}
                   onClick={() => {
-                    // 本期视图下标题不承担展开/收起职责（柱状图已被隐藏，日期控件被标签替换）
-                    if (exact.active) return;
                     if (viewMode === 'monthly') {
                       const willClose = isChartOpen;
                       setIsChartOpen(!isChartOpen);
@@ -1760,8 +1725,6 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
                 </h4>
                 <button
                   onClick={() => {
-                    // 本期视图锁定为区间口径，切到「今日」会与之语义冲突，先退出再切换
-                    if (exact.active) exact.clear();
                     setViewMode(prev => prev === 'monthly' ? 'daily' : 'monthly');
                     setSelectedChartDate(null);
                   }}
@@ -1772,12 +1735,7 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
                 </button>
               </div>
               <div className="flex gap-6 text-sm items-center">
-                {(exact.active ? exact.status : summaryStatus) === 'loading' && (
-                  <span className="text-[10px] text-gray-400 flex items-center gap-1">
-                    <i className="fas fa-circle-notch fa-spin"></i>加载中
-                  </span>
-                )}
-                {!exact.active && summaryStatus === 'error' && (
+                {summaryStatus === 'error' && (
                   <button
                     onClick={() => {
                       console.log('[本月小结] 用户点击重试加载');
@@ -1790,35 +1748,15 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
                     <i className="fas fa-rotate-right"></i>加载失败，点击重试
                   </button>
                 )}
-                {exact.active && exact.status === 'error' && (
-                  <button
-                    onClick={exact.retry}
-                    className="text-[10px] text-amber-600 flex items-center gap-1 hover:underline"
-                    title={summaryError || '本期统计数据加载失败'}
-                  >
-                    <i className="fas fa-rotate-right"></i>本期加载失败，点击重试
-                  </button>
-                )}
                 <div className="text-center">
                   <div className="text-xs text-gray-500">对应支出(现/非现)</div>
                   <div className="font-bold text-gray-800">
-                    {`¥${(exact.active ? exact.summary?.cashExpense ?? 0 : totalCash).toFixed(0)} | ¥${(exact.active ? exact.summary?.nonCashExpense ?? 0 : totalNonCash).toFixed(0)}`}
+                    {`¥${totalCash.toFixed(0)} | ¥${totalNonCash.toFixed(0)}`}
                   </div>
                 </div>
                 <div
                   className="text-center cursor-pointer hover:opacity-80 transition-opacity"
                   onClick={() => {
-                    if (exact.active) {
-                      // 本期视图：收入明细跟随精确区间（endTime 为空表示开放至此刻），
-                      // 且必须计入「消费撤回」，与顶部「对应收入」口径保持一致
-                      handleShowIncomeDetailInRange(
-                        exact.queryBounds.startTime,
-                        exact.queryBounds.endTime,
-                        '本期收入明细',
-                        true
-                      );
-                      return;
-                    }
                     if (viewMode === 'daily') {
                       const now = new Date();
                       const year = now.getFullYear();
@@ -1845,39 +1783,13 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
                 >
                   <div className="text-xs text-gray-500">对应收入</div>
                   <div className="font-bold text-gray-800 underline">
-                    {`¥${(exact.active ? exact.summary?.income ?? 0 : totalIncome).toFixed(0)}`}
+                    {`¥${totalIncome.toFixed(0)}`}
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* 本期精确区间标签条：替代「看上月 + 两个日期输入框」的纯文字视图。
-                精确区间只能由历史记录自动填入、只能一键清除，不提供手动编辑时刻的入口。 */}
-            {exact.active && (
-              <div className="mb-4 pb-4 border-b border-gray-100">
-                <div className="flex items-center justify-between gap-2 rounded-xl bg-indigo-50 border border-indigo-100 px-3 py-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <i className="fas fa-clock text-[10px] text-indigo-500 flex-shrink-0"></i>
-                    <span className="text-xs font-semibold text-indigo-700 flex-shrink-0">本期</span>
-                    <span className="text-xs text-indigo-600 font-mono truncate">
-                      {exact.label}
-                    </span>
-                  </div>
-                  <button
-                    onClick={exact.exit}
-                    className="flex-shrink-0 px-2 py-1 rounded-lg text-[11px] font-medium text-indigo-500 hover:bg-indigo-100 active:bg-indigo-200 transition-colors"
-                    title="退出本期视图，恢复日期筛选"
-                  >
-                    <i className="fas fa-times text-[10px] mr-1"></i>退出
-                  </button>
-                </div>
-                <p className="mt-1.5 text-[10px] text-gray-400">
-                  本期视图仅统计该区间内的收支，柱状图按天分桶无法表达时刻，故已隐藏。
-                </p>
-              </div>
-            )}
-
-            {viewMode === 'monthly' && isChartOpen && !exact.active && (
+            {viewMode === 'monthly' && isChartOpen && (
               <motion.div
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: 'auto' }}
@@ -2074,16 +1986,12 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
 
             {/* 使用可复用排行榜组件 */}
             <RankingList
-              items={exact.active ? exact.ranking : viewMode === 'daily' ? dailyExpenseRanking : expenseRanking}
+              items={viewMode === 'daily' ? dailyExpenseRanking : expenseRanking}
               sortBy={rankingSortBy}
               onSortChange={setRankingSortBy}
               onItemClick={(categoryId, type) => {
                 let startTime: string, endTime: string;
-                if (exact.active) {
-                  // 本期视图：下钻明细跟随精确区间（endTime 为空表示开放至此刻）
-                  startTime = exact.queryBounds.startTime;
-                  endTime = exact.queryBounds.endTime;
-                } else if (viewMode === 'daily') {
+                if (viewMode === 'daily') {
                   const now = new Date();
                   const year = now.getFullYear();
                   const month = String(now.getMonth() + 1).padStart(2, '0');
