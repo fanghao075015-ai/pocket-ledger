@@ -1653,7 +1653,9 @@ export interface PostSalaryRangeStats {
 
 async function fetchPostSalaryRangeStatsFromDB(
   startTimeStr: string,
-  endTimeStr: string
+  endTimeStr: string,
+  /** 是否把「消费撤回」（is_virtual 的收入）计入区间收入 */
+  includeWithdrawal = false
 ): Promise<PostSalaryRangeStats> {
   // local-first：本地流水区间聚合，口径与降级链路一致
   const allLocal = await readLiveRows<Transaction>('transactions');
@@ -1669,8 +1671,16 @@ async function fetchPostSalaryRangeStatsFromDB(
     let nonCashExpense = 0;
     const typeStats: Record<number, { cash: number; nonCash: number; total: number }> = {};
     allLocal.forEach((t) => {
-      if (t.is_virtual || !inWindow(t)) return;
-      if (t.transaction_type === 'income') { totalIncome += Number(t.amount); return; }
+      if (!inWindow(t)) return;
+      if (t.transaction_type === 'income') {
+        // 「消费撤回」是删除现金支出后生成的对冲收入（is_virtual = true）。
+        // 余额变化卡片要还原真实资金流，必须计入；发薪后支出卡片沿用旧口径，排除。
+        if (t.is_virtual && !includeWithdrawal) return;
+        totalIncome += Number(t.amount);
+        return;
+      }
+      // 虚拟支出（转账等派生行）任何口径都不计入
+      if (t.is_virtual) return;
       if (t.transaction_type !== 'expense') return;
       if (!typeStats[t.category_id]) typeStats[t.category_id] = { cash: 0, nonCash: 0, total: 0 };
       if (t.is_non_cash) { typeStats[t.category_id].nonCash += Number(t.amount); nonCashExpense += Number(t.amount); }
@@ -1685,6 +1695,17 @@ async function fetchPostSalaryRangeStatsFromDB(
 
   // ---- IDB 不可用 → 纯云端降级链路（CLOUD_DB_DISABLED 时已退役）----
   if (local.CLOUD_DB_DISABLED) cloudRetired();
+  // 对应收入口径：区间内全部收入（含当期工资这笔），不再排除工资类型；
+  // includeWithdrawal 时连「消费撤回」（虚拟收入）一并计入，否则维持排除。
+  const buildIncomesQuery = () => {
+    const q = supabase
+      .from('transactions')
+      .select('amount')
+      .eq('transaction_type', 'income')
+      .gte('transaction_time', startTimeStr)
+      .lt('transaction_time', endTimeStr);
+    return includeWithdrawal ? q : q.eq('is_virtual', false);
+  };
   const [expensesRes, incomesRes] = await Promise.all([
     supabase
       .from('transactions')
@@ -1693,14 +1714,7 @@ async function fetchPostSalaryRangeStatsFromDB(
       .eq('is_virtual', false)
       .gte('transaction_time', startTimeStr)
       .lt('transaction_time', endTimeStr),
-    supabase
-      .from('transactions')
-      // 对应收入口径：区间内全部收入（含当期工资这笔），不再排除工资类型
-      .select('amount')
-      .eq('transaction_type', 'income')
-      .eq('is_virtual', false)
-      .gte('transaction_time', startTimeStr)
-      .lt('transaction_time', endTimeStr),
+    buildIncomesQuery(),
   ]);
 
   if (expensesRes.error) {
@@ -1758,21 +1772,38 @@ async function fetchPostSalaryRangeStatsFromDB(
 }
 
 /**
- * 发薪后区间统计（带缓存与广播）。
- * 键按「区间边界」分：同一区间重复请求命中 requestQueue 内存缓存，
- * 写操作后由 invalidateTransactionCache() 的 /^stats:postSalary:/ 一并作废。
+ * 区间统计的广播键。
+ * ⚠️ 必须带上「是否计入消费撤回」这一维度：否则发薪卡（排除）与余额变化卡（计入）
+ * 一旦恰好落在同一区间，后写的会覆盖前者的缓存并广播出错误数字。
+ */
+export function buildPostSalaryRangeLiveKey(
+  startTimeStr: string,
+  endTimeStr: string,
+  includeWithdrawal = false
+): string {
+  return `${startTimeStr}~${endTimeStr}${includeWithdrawal ? '|w' : ''}`;
+}
+
+/**
+ * 区间统计（带缓存与广播）。
+ * 键按「区间边界 + 消费撤回口径」分：同一区间重复请求命中 requestQueue 内存缓存，
+ * 写操作后由 invalidatePostSalaryCache() 的 /^stats:postSalary/ 一并作废。
+ *
+ * @param includeWithdrawal 是否把「消费撤回」（is_virtual 的收入）计入区间收入。
+ *   余额变化卡片传 true（还原真实资金流）；发薪后支出卡片用默认 false 维持旧口径。
  */
 export async function fetchPostSalaryRangeStats(
   startTimeStr: string,
-  endTimeStr: string
+  endTimeStr: string,
+  includeWithdrawal = false
 ): Promise<PostSalaryRangeStats> {
-  const cacheKey = `stats:postSalaryRange:${startTimeStr}~${endTimeStr}`;
-  const liveKey = `${startTimeStr}~${endTimeStr}`;
+  const liveKey = buildPostSalaryRangeLiveKey(startTimeStr, endTimeStr, includeWithdrawal);
+  const cacheKey = `stats:postSalaryRange:${liveKey}`;
 
   return cachedRequest(
     cacheKey as any,
     async () => {
-      const result = await fetchPostSalaryRangeStatsFromDB(startTimeStr, endTimeStr);
+      const result = await fetchPostSalaryRangeStatsFromDB(startTimeStr, endTimeStr, includeWithdrawal);
       postSalaryRangeLiveCache.set(liveKey, result);
       notifyPostSalaryRange(liveKey, result);
       return result;

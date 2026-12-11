@@ -5,6 +5,7 @@ import {
   fetchRemainingMoney,
   fetchPostSalaryRangeStats,
   subscribePostSalaryRange,
+  buildPostSalaryRangeLiveKey,
   type PostSalaryRangeStats,
 } from '../services/dataService';
 import RankingList from './RankingList';
@@ -15,7 +16,8 @@ type RemainingMoney = Database['public']['Tables']['remaining_money']['Row'];
 interface BalanceChangeCardProps {
   expenseTypes: ExpenseType[];
   onShowDetail: (categoryId: number, type: 'cash' | 'nonCash' | 'total', customStartTime?: string, customEndTime?: string) => void;
-  onShowIncomeDetailInRange: (startTimeStr: string, endTimeStr: string, title?: string) => void;
+  /** 第 4 个参数 includeWithdrawal：本卡口径要求把「消费撤回」计入收入明细 */
+  onShowIncomeDetailInRange: (startTimeStr: string, endTimeStr: string, title?: string, includeWithdrawal?: boolean) => void;
   /** 统计页扑克牌堆叠：当前是否位于最外层 */
   stackTop?: boolean;
   /** 统计页扑克牌堆叠：层级（0 = 最里层，越大越靠外） */
@@ -81,13 +83,17 @@ const BalanceChangeCard: React.FC<BalanceChangeCardProps> = ({
     });
   };
 
-  /** 取区间统计；失败保留已渲染数字，绝不写零值覆盖（与发薪卡同一约定） */
+  /**
+   * 取区间统计；失败保留已渲染数字，绝不写零值覆盖（与发薪卡同一约定）。
+   * ⚠️ 本卡的收入口径要计入「消费撤回」（删除现金支出后生成的对冲收入），
+   * 与发薪卡/本月小结相反 —— 故第三个实参传 true，广播键也要带上同一维度。
+   */
   const loadStats = useCallback(async (start: string, end: string) => {
-    liveKeyRef.current = `${start}~${end}`;
+    liveKeyRef.current = buildPostSalaryRangeLiveKey(start, end, true);
     setStartTimeStr(start);
     setEndTimeStr(end);
     try {
-      const result = await fetchPostSalaryRangeStats(start, end);
+      const result = await fetchPostSalaryRangeStats(start, end, true);
       applyStats(result);
       console.log('[BalanceChangeCard] 余额变化区间统计完成', {
         start,
@@ -200,7 +206,7 @@ const BalanceChangeCard: React.FC<BalanceChangeCardProps> = ({
 
   const handleIncomeClick = () => {
     if (!startTimeStr || !endTimeStr) return;
-    onShowIncomeDetailInRange(startTimeStr, endTimeStr, '余额变化收入明细');
+    onShowIncomeDetailInRange(startTimeStr, endTimeStr, '余额变化收入明细', true);
   };
 
   /** 选中某笔登记：最新一笔 → 至今；历史一笔 → 到它更新一笔的登记时间 */

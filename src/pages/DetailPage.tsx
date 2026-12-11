@@ -2177,8 +2177,16 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
                   sortedDetailTransactions.map((t) => (
                     <div key={t.id} className="bg-gray-50 rounded-2xl p-4 flex items-center justify-between">
                       <div>
-                        <div className="text-xs text-gray-500 mb-1">
-                          {new Date(t.transaction_time).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                        <div className="flex items-center gap-1.5 mb-1">
+                          <div className="text-xs text-gray-500">
+                            {new Date(t.transaction_time).toLocaleString('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                          </div>
+                          {/* 虚拟收入行的备注形如「原支出数据:…」，不给标签会被误当成普通收入 */}
+                          {t.is_virtual && (
+                            <span className="text-[10px] leading-none px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-600">
+                              {VIRTUAL_WITHDRAWAL_TYPE_NAME}
+                            </span>
+                          )}
                         </div>
                         {t.note && <div className="text-sm text-gray-700">{t.note}</div>}
                       </div>
