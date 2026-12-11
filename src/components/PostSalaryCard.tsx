@@ -21,8 +21,10 @@ interface PostSalaryCardProps {
   incomeTypes: IncomeType[];
   onShowDetail: (categoryId: number, type: 'cash' | 'nonCash' | 'total', customStartTime?: string, customEndTime?: string) => void;
   onShowIncomeDetailInRange: (startTimeStr: string, endTimeStr: string, title?: string) => void;
-  /** 统计页扑克牌堆叠：当前是否位于顶层 */
+  /** 统计页扑克牌堆叠：当前是否位于最外层 */
   stackTop?: boolean;
+  /** 统计页扑克牌堆叠：层级（0 = 最里层，越大越靠外） */
+  stackLayer?: number;
 }
 
 const PostSalaryCard: React.FC<PostSalaryCardProps> = ({
@@ -31,6 +33,7 @@ const PostSalaryCard: React.FC<PostSalaryCardProps> = ({
   onShowDetail,
   onShowIncomeDetailInRange,
   stackTop = true,
+  stackLayer = 0,
 }) => {
   // 发薪后核心状态
   const [postSalaryRanking, setPostSalaryRanking] = useState<any[]>([]);
@@ -438,6 +441,7 @@ const PostSalaryCard: React.FC<PostSalaryCardProps> = ({
     <>
       <div
         data-card="salary"
+        style={{ '--stack-layer': stackLayer } as React.CSSProperties}
         className={`card-stack-item bg-white rounded-3xl px-6 py-4 ${
           stackTop ? 'card-stack-top' : 'card-stack-bottom'
         }`}

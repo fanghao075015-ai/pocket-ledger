@@ -258,6 +258,8 @@ const RemainingMoneyCard: React.FC<{ onRevealSummary?: () => void }> = ({ onReve
       setRemainingMoneyInput('');
       // 列表+派生缓存已在服务层 insertRemainingMoney 内一并作废，这里只需强制回源刷新
       await loadData(true);
+      // 新增登记会改变「余额变化」卡片的统计起点，广播出去让它重新解析区间
+      window.dispatchEvent(new CustomEvent('pocket-ledger:remaining-money-changed'));
     } catch (e) {
       console.error('[remaining_money] 插入失败:', e);
       setActionError('提交失败，请检查网络后重试');

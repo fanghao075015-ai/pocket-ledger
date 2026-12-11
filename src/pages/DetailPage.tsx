@@ -8,6 +8,7 @@ import { toUTCISOString, sortRanking, excludeVirtual, calculateDailyStats, getDa
 import EditModal from '../components/EditModal';
 import RemainingMoneyCard from '../components/RemainingMoneyCard';
 import PostSalaryCard from '../components/PostSalaryCard';
+import BalanceChangeCard from '../components/BalanceChangeCard';
 import DateRangePicker from '../components/DateRangePicker';
 import BarChart, { PASTEL_COLORS } from '../components/BarChart';
 import RankingList from '../components/RankingList';
@@ -48,6 +49,8 @@ import { markGithubBackupDirty } from '../services/githubBackupService';
 type Transaction = Database['public']['Tables']['transactions']['Row'];
 type ExpenseType = Database['public']['Tables']['expense_types']['Row'];
 type IncomeType = Database['public']['Tables']['income_types']['Row'];
+/** 统计页堆叠卡片标识 */
+type StackCardKey = 'summary' | 'salary' | 'balance';
 
 // ==================== 类型定义 ====================
 interface DetailPageProps {
@@ -270,9 +273,15 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
   }, []);
 
   // ---------- 统计页卡片堆叠（扑克牌式） ----------
-  // 顶部卡片向下偏移，露出底部卡片的「标题行」；点击底部卡片才切换上下层。
-  // 两张卡片外观保持一致（不缩小、不置灰），仅靠阴影与层级区分。
-  const [stackTop, setStackTop] = useState<'summary' | 'salary'>('summary');
+  // 三张卡片叠成一摞：数组顺序 = 从最外层（完整展开）到最里层（只露标题行）。
+  // 点击被压住的任意一张 → 它翻到最外层，其余保持原有先后顺序（不整体轮转，
+  // 否则点一次三张卡同时换位，用户会找不到自己刚看的那张）。
+  const STACK_CARDS: StackCardKey[] = ['summary', 'salary', 'balance'];
+  const [stackOrder, setStackOrder] = useState<StackCardKey[]>(STACK_CARDS);
+  const bringStackCardToTop = (key: StackCardKey) =>
+    setStackOrder(prev => [key, ...prev.filter(k => k !== key)]);
+  // 层级：0 = 最里层（贴 y=0），数字越大越靠外
+  const stackLayerOf = (key: StackCardKey) => stackOrder.length - 1 - stackOrder.indexOf(key);
   const stackRef = useRef<HTMLDivElement>(null);
   // 柱状图 framer-motion 展开动画结束后自增，强制 measure() 再跑一次。
   // 根因：isChartOpen 变化时 effect 同步 measure() 读到的是 height:0 的动画起始态，
@@ -320,16 +329,36 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
     }
 
     const measure = (el: HTMLElement) => {
-      const bottomCard = el.querySelector<HTMLElement>('.card-stack-bottom');
-      const topCard = el.querySelector<HTMLElement>('.card-stack-top');
-      const header = bottomCard?.firstElementChild as HTMLElement | null;
-      if (!bottomCard || !topCard || !header) return;
-      const padTop = parseFloat(getComputedStyle(bottomCard).paddingTop) || 0;
-      const headerGap = parseFloat(getComputedStyle(header).marginBottom) || 0;
-      const offset = Math.round(padTop + header.offsetHeight + headerGap);
+      // 支持任意张卡片（目前 3 张：本月小结 / 发薪后支出 / 余额变化）。
+      // 层级来自 JS 写在卡片上的 --stack-layer：0 = 最里层（贴 y=0，只露标题行），
+      // maxLayer = 最外层（完整展开，压在其余卡片之上）。
+      const cards = Array.from(el.querySelectorAll<HTMLElement>('.card-stack-item')).map((node) => ({
+        node,
+        layer: parseInt(getComputedStyle(node).getPropertyValue('--stack-layer'), 10) || 0,
+      }));
+      if (cards.length < 2) return;
+      const topCard = cards.reduce((a, b) => (b.layer > a.layer ? b : a));
+      if (!topCard) return;
+      const covered = cards.filter((c) => c !== topCard);
+      const maxLayer = topCard.layer;
+
+      // 每层露出的高度 = 该卡片「上内边距 + 标题行高度 + 标题行下边距」。
+      // 三张卡片标题行结构一致、实测高度基本相同；取最大值是为了兜住字体回退等
+      // 个别卡稍高的情况 —— 取小了会把某个标题行从中间切断。
+      let offset = 0;
+      cards.forEach(({ node }) => {
+        const header = node.firstElementChild as HTMLElement | null;
+        if (!header) return;
+        const padTop = parseFloat(getComputedStyle(node).paddingTop) || 0;
+        const headerGap = parseFloat(getComputedStyle(header).marginBottom) || 0;
+        offset = Math.max(offset, Math.round(padTop + header.offsetHeight + headerGap));
+      });
+      if (offset <= 0) return;
       el.style.setProperty('--stack-offset', `${offset}px`);
-      // 容器高度 = offset + 顶部卡片高度（绝对定位卡片脱离文档流，必须手动撑高）。
-      const topSpan = offset + topCard.offsetHeight;
+
+      // 容器高度 = 最外层卡片的下移量 + 它自身高度。
+      // （绝对定位卡片脱离文档流，必须手动撑高，否则容器高度为 0。）
+      const topSpan = maxLayer * offset + topCard.node.offsetHeight;
       // 仅在数值真正变化时写 style，避免无谓的尺寸写入触发额外观察
       const nextHeight = `${topSpan}px`;
       if (el.style.height !== nextHeight) {
@@ -343,30 +372,36 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
         void el.offsetHeight; // 强制同步布局，让上面的 height 立即生效
         el.style.removeProperty('transition');
       }
-      // 底部卡片比顶部卡片高时，多出来的「尾巴」会从顶部卡片下方露出来。
-      // 解法：给底部卡片自身限高（裁掉溢出部分），由 CSS 在可见框底部叠渐隐遮罩。
-      // ⚠️ 绝不能给 .card-stack 容器加 overflow:hidden —— 那会把顶部卡片的圆角外沿
+
+      // 被压住的卡片只要比自己可见区域（容器底线以上）更高，多出来的「尾巴」就会
+      // 从最外层卡片下方露出来。解法：逐卡限高（各按自己的层级扣除下移量），
+      // 由 CSS 在可见框底部叠渐隐遮罩。
+      // ⚠️ 绝不能给 .card-stack 容器加 overflow:hidden —— 那会把最外层卡片的圆角外沿
       // 与四边投影一起切断，观感就是"左右也被裁了"。
       // 自然高度必须临时摘掉 max-height 才能量到（scrollHeight 会被 max-height 截断）。
       // 摘/戴 class 会改变卡片自身高度，因此 clipped class 只在状态真的翻转时才动，
-      // 且卡片根本不在观察集内 —— 不会自激。
-      const wasClipped = bottomCard.classList.contains('card-stack-clipped');
-      if (wasClipped) bottomCard.classList.remove('card-stack-clipped');
-      const naturalBottomH = bottomCard.offsetHeight;
-      // 底部卡片从 y=0 起算，可见上限即容器高度 topSpan
-      const clip = topSpan;
-      const shouldClip = naturalBottomH > clip + 1;
-      if (shouldClip) {
-        const nextClip = `${clip}px`;
-        if (bottomCard.style.getPropertyValue('--stack-clip') !== nextClip) {
-          bottomCard.style.setProperty('--stack-clip', nextClip);
+      // 且卡片根本不在观察集里 —— 不会自激。
+      let anyClipped = false;
+      covered.forEach(({ node, layer }) => {
+        const wasClipped = node.classList.contains('card-stack-clipped');
+        if (wasClipped) node.classList.remove('card-stack-clipped');
+        const naturalH = node.offsetHeight;
+        // 该卡片自身从 y = layer×offset 起画，可见下界就是容器底线 topSpan
+        const clip = topSpan - layer * offset;
+        const shouldClip = naturalH > clip + 1;
+        if (shouldClip) {
+          anyClipped = true;
+          const nextClip = `${clip}px`;
+          if (node.style.getPropertyValue('--stack-clip') !== nextClip) {
+            node.style.setProperty('--stack-clip', nextClip);
+          }
+          node.classList.add('card-stack-clipped');
+        } else if (wasClipped) {
+          node.style.removeProperty('--stack-clip');
         }
-        bottomCard.classList.add('card-stack-clipped');
-      } else if (wasClipped) {
-        bottomCard.style.removeProperty('--stack-clip');
-      }
+      });
       // 承接带是容器的兄弟节点，靠容器上的这个标记控制显隐
-      el.classList.toggle('card-stack-fading', shouldClip);
+      el.classList.toggle('card-stack-fading', anyClipped);
     };
 
     let rafId = 0;
@@ -424,22 +459,22 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
     if (!stack) return;
     const x = e.clientX;
     const y = e.clientY;
-    const cards = Array.from(stack.querySelectorAll<HTMLElement>('[data-card]'));
-    // 顶部卡片下移后覆盖在上方，因此命中判定要先看顶部、再看底部
-    const topCard = cards.find(c => c.classList.contains('card-stack-top'));
-    const bottomCard = cards.find(c => c.classList.contains('card-stack-bottom'));
-    const inRect = (el: HTMLElement | undefined) => {
-      if (!el) return false;
-      const r = el.getBoundingClientRect();
+    // 按层级从「最外层」到「最里层」逐张判定落点：最外层压在上面，命中优先。
+    // 每个卡片都是绝对定位、各自下移 layer×offset，所以几何矩形不会互相抢错。
+    const cards = Array.from(stack.querySelectorAll<HTMLElement>('[data-card]')).map((node) => ({
+      key: node.getAttribute('data-card') as StackCardKey,
+      layer: parseInt(getComputedStyle(node).getPropertyValue('--stack-layer'), 10) || 0,
+      node,
+    })).sort((a, b) => b.layer - a.layer);
+    if (cards.length === 0) return;
+    const hit = cards.find(({ node }) => {
+      const r = node.getBoundingClientRect();
       return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
-    };
-    const hit = inRect(topCard) ? topCard : inRect(bottomCard) ? bottomCard : undefined;
+    });
     if (!hit) return;
-    // 仅点击底部卡片时切换；点击顶部卡片不做任何操作
-    const isBottom = hit === bottomCard;
-    if (isBottom) {
-      setStackTop(prev => (prev === 'summary' ? 'salary' : 'summary'));
-    }
+    // 点最外层卡片不做任何操作；点到被压住的任意一张，就把它翻到最外层
+    if (hit.layer === cards[0].layer) return;
+    bringStackCardToTop(hit.key);
   };
 
   // 分页栏固定在底部后，翻页时把列表滚回顶部，避免停留在上一页的滚动位置
@@ -503,7 +538,7 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
     rankingSortBy,
     // 弹窗关闭后必须把被压住的本月小结卡片翻到顶层，否则观感即「点了没反应」
     onActiveChange: (active) => {
-      if (active) setStackTop('summary');
+      if (active) bringStackCardToTop('summary');
     },
     // 退出后交回日粒度链路：清空选中日 + 重取图表与本月小结数字
     onExit: () => {
@@ -1686,14 +1721,15 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
 
         {activeTab === 'statistics' && !showStatsSkeleton && (
         <>
-          <RemainingMoneyCard onRevealSummary={() => setStackTop('summary')} />
+          <RemainingMoneyCard onRevealSummary={() => bringStackCardToTop('summary')} />
 
           {/* 扑克牌式堆叠容器：两张卡片绝对定位叠放，点击底部卡片切换上下层 */}
           <div ref={stackRef} className="card-stack relative mt-3" onClick={handleStackClick}>
           <div
             data-card="summary"
+            style={{ '--stack-layer': stackLayerOf('summary') } as React.CSSProperties}
             className={`card-stack-item bg-white rounded-3xl pt-3 pb-1 px-6 ${
-              stackTop === 'summary' ? 'card-stack-top' : 'card-stack-bottom'
+              stackLayerOf('summary') === stackOrder.length - 1 ? 'card-stack-top' : 'card-stack-bottom'
             }`}
           >
             <div className="flex items-center justify-between mb-4">
@@ -2073,7 +2109,16 @@ const DetailPage: React.FC<DetailPageProps> = ({ defaultTab = 'statistics' }) =>
               incomeTypes={incomeTypes}
               onShowDetail={handleShowDetail}
               onShowIncomeDetailInRange={handleShowIncomeDetailInRange}
-              stackTop={stackTop === 'salary'}
+              stackTop={stackLayerOf('salary') === stackOrder.length - 1}
+              stackLayer={stackLayerOf('salary')}
+            />
+
+            <BalanceChangeCard
+              expenseTypes={expenseTypes}
+              onShowDetail={handleShowDetail}
+              onShowIncomeDetailInRange={handleShowIncomeDetailInRange}
+              stackTop={stackLayerOf('balance') === stackOrder.length - 1}
+              stackLayer={stackLayerOf('balance')}
             />
           </div>
 

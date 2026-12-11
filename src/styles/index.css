@@ -131,24 +131,33 @@ button {
   box-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
 }
 
-/* 顶部卡片：下移量 = 露出的标题行高度。
+/* 层级由 JS 以 --stack-layer 写入（0 = 最里层，靠最上；N-1 = 最外层，完整展开）。
+   下移量 = 层级 × 露出的标题行高度，因此最里层贴 y=0、每往外一层再下移一行。
+   用 calc 相乘而不是为每层写一条 transform：卡片数量变化时不需要改样式。 */
+.card-stack-item {
+  --stack-layer: 0;
+  /* 层级必须严格跟随 --stack-layer：原先 top/bottom 各自写死 20/10，
+     卡片多于两张时所有被压住的卡同为 10，浏览器改按 DOM 顺序绘制 ——
+     排在后面的卡会压住前面那张的「标题行切片」，观感就是一层缺失。 */
+  z-index: calc(10 + var(--stack-layer, 0));
+}
+
+/* 顶部（最外层，完整展开）卡片。
    阴影必须四边均匀 —— 带 offset-y 或负 spread 时上边缘会被"收"掉，
    出现左右有阴影、交界那条边却没有的现象 */
 .card-stack-top {
-  transform: translateY(var(--stack-offset));
-  z-index: 20;
+  transform: translateY(calc(var(--stack-layer, 1) * var(--stack-offset)));
   box-shadow: 0 0 14px 2px rgb(0 0 0 / 0.09), 0 0 6px 0 rgb(0 0 0 / 0.06);
   cursor: default;
 }
 
-/* 底部卡片：与顶部卡片同尺寸、同配色，仅被压在下方；点击可切换到顶层。
-   卡片自身保持可点击（作为「切换入口」），但内部所有后代一律禁用指针事件 ——
-   被压住的卡片里的按钮/链接/输入不可操作，只有升到顶部后才可用。
+/* 被压住的卡片（可有多层，第 k 层下移 k 行）：与顶部卡片同尺寸、同配色，仅层级不同。
+   卡片自身保持可点击（作为「切换入口」，点击即升到顶层），但内部所有后代一律禁用指针事件 ——
+   被压住的卡片里的按钮/链接/输入不可操作，只有升到顶层后才可用。
    用 `*` 而非 `> *`：否则深层节点仍会命中并吞掉本应落在卡片上的点击，
    导致既没触发按钮、也没切换成功 */
 .card-stack-bottom {
-  transform: translateY(0);
-  z-index: 10;
+  transform: translateY(calc(var(--stack-layer, 0) * var(--stack-offset)));
   cursor: pointer;
 }
 
