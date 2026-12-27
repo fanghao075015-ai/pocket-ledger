@@ -308,8 +308,48 @@ const AccountingForm = ({ active = true }: { active?: boolean }) => {
   // 提前预热 DetailPage 的代码分包：只下载并解析 JS，不挂载组件、不发业务请求。
   // 懒挂载会让首次点「统计」时先卡在 Suspense 的「加载中...」等 chunk 下载，
   // 这里把这段纯代码下载挪到记账页空闲期，与后端限流队列完全无关。
+  //
+  // 时机约束（弱网）：必须等首屏 load 完成、且浏览器空闲时才下载这 32KB 分包，
+  // 否则会和首屏 CSS/JS 抢同一条带宽，把「冷启动慢」变得更慢；省流模式 / 2G 网络直接跳过。
   useEffect(() => {
-    import('./pages/DetailPage').catch(() => {});
+    let cancelled = false;
+    let timer: number | undefined;
+
+    const conn = (navigator as any).connection;
+    const tooSlow =
+      !!conn && (conn.saveData === true || /(^|-)2g$/.test(String(conn.effectiveType || '')));
+    if (tooSlow) return;
+
+    const start = () => {
+      if (cancelled) return;
+      const ric = (window as any).requestIdleCallback;
+      if (typeof ric === 'function') {
+        const id = ric(() => {
+          if (!cancelled) import('./pages/DetailPage').catch(() => {});
+        }, { timeout: 4000 });
+        timer = id;
+      } else {
+        timer = window.setTimeout(() => {
+          if (!cancelled) import('./pages/DetailPage').catch(() => {});
+        }, 2000);
+      }
+    };
+
+    if (document.readyState === 'complete') {
+      start();
+    } else {
+      window.addEventListener('load', start, { once: true });
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('load', start);
+      if (timer !== undefined) {
+        const cic = (window as any).cancelIdleCallback;
+        if (typeof cic === 'function') cic(timer);
+        else window.clearTimeout(timer as any);
+      }
+    };
   }, []);
 
   // 页面空闲时预加载统计页面需要的数据（写入全局 Store，供 DetailPage 秒开命中）
