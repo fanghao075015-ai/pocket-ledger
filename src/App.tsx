@@ -797,10 +797,17 @@ const AccountingForm = ({ active = true }: { active?: boolean }) => {
               />
               <NoteSuggestions
                 suggestions={visibleNoteSuggestions}
-                // 加载结束、且既无候选也无失败时不弹空框，避免「点了个寂寞」
+                // 【不能在 loading 且 0 条时就展开】
+                // 否则先按「该类型还没有可复用的备注」的空态高度展开一次（约 100px），
+                // 数据到达后内容替换、高度再跳到真实值（约 163px）——观感即「展开了两次」。
+                // 现改为：有候选（缓存命中）立刻展开；无候选时等这一轮加载出结果再展开，
+                // 展开动画只有一次、且目标高度从一开始就是最终高度。
+                // 加载结束但既无候选也无失败时仍要弹提示，否则用户会以为「点了个寂寞」。
                 visible={
                   noteSuggestOpen &&
-                  (noteSuggestLoading || noteSuggestFailed || visibleNoteSuggestions.length > 0)
+                  (visibleNoteSuggestions.length > 0 ||
+                    noteSuggestFailed ||
+                    !noteSuggestLoading)
                 }
                 loading={noteSuggestLoading}
                 failed={noteSuggestFailed}
