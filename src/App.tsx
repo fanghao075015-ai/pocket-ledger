@@ -488,48 +488,98 @@ const AccountingForm = ({ active = true }: { active?: boolean }) => {
   /** 备注框 + 候选列表的整体容器，聚焦后用它做「滚入可视区」 */
   const noteWrapRef = useRef<HTMLDivElement>(null);
 
-  // 【为什么第一次点备注不顶页面、之后才顶】iOS Safari 在本会话「第一次」弹键盘时
-  // 并不知道键盘有多高，算不出要把输入框上推多少，于是上推缺席；从第二次起它记住了
-  // 高度才会稳定上推。本项目自身没有任何 scroll / visualViewport 代码，差异完全来自
-  // 这个系统行为。兜底办法：候选区块展开后自己滚一次，让第一次和后续次表现一致。
-  const noteScrollTimerRef = useRef<number | null>(null);
-  const clearNoteScrollTimer = () => {
-    if (noteScrollTimerRef.current !== null) {
-      window.clearTimeout(noteScrollTimerRef.current);
-      noteScrollTimerRef.current = null;
-    }
-  };
+  // 【按需最小滚动：不重复定位、不抢系统的活】
+  // iOS Safari 聚焦输入框时会自己把输入框顶到键盘上方（第二次起量算得准，首次弹键盘
+  // 可能算不出键盘高度而不上推）。原先的补偿是候选区渲染后固定 320ms 调一次
+  // scrollIntoView({block:'center'})，有两个毛病：
+  //   1) 无条件把「备注框 + 候选列表」拽到屏幕正中 —— 系统已经顶好时也照拽一遍，
+  //      观感就是「先被系统定位一次，再按列表重新定位一次」；
+  //   2) 它触发时列表高度还在变（先空态 → 再真实候选），smooth 滚动的目标点中途飘。
+  // 现在改为：候选区一出现就按「展开完成后的最终高度」算一次，只判断这一块有没有真的
+  // 被可视区（含键盘）裁掉；被裁才滚、且只滚刚好够用的距离，位移和展开同时发生；
+  // 没被裁就一个像素都不动（系统已经顶好时，绝不会再补一次「重新定位」）。
+  const noteSuggestOpenRef = useRef(false);
+  /** 平滑滚动在途标记：防止展开动画逐帧触发多次滚动 */
+  const noteScrollLockRef = useRef(false);
+  useEffect(() => {
+    noteSuggestOpenRef.current = noteSuggestOpen;
+  }, [noteSuggestOpen]);
 
-  const scrollNoteAreaIntoView = () => {
+  const ensureNoteAreaVisible = useCallback(() => {
+    // 平滑滚动在途时不再叠加第二次位移（否则会一帧一帧地"追加"定位）
+    if (noteScrollLockRef.current) return;
     const el = noteWrapRef.current;
     if (!el) return;
-    // block:'center' 让「备注框 + 候选列表」整体落到屏幕中部：候选最多 3 条约 150px，
-    // 因此不会压在键盘下面；文档没有可滚动余量时浏览器自然不滚，也不会报错。
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    console.log('[AccountingForm] 备注区主动滚入可视区（补偿 iOS 首次弹键盘不上推）', {
+    const rect = el.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const visibleTop = vv ? vv.offsetTop : 0;
+    // 键盘弹起时 visualViewport.height 变小，这个底边就是「键盘上沿」
+    const visibleBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+    // 候选区正在做高度展开动画时，rect.bottom 只是中间值；改用它的 scrollHeight
+    // （内容自然高度）推算「展开完成后」的底边，滚动量一次算准，不必等动画结束再补一次，
+    // 这样位移和展开是同一段时间里发生的，不会读成「展开了两次」。
+    const listEl = el.querySelector<HTMLElement>('[data-note-suggest]');
+    const finalBottom = listEl
+      ? Math.max(rect.bottom, listEl.getBoundingClientRect().top + listEl.scrollHeight)
+      : rect.bottom;
+    const margin = 12;
+    let delta = 0;
+    if (finalBottom > visibleBottom - margin) {
+      delta = finalBottom - (visibleBottom - margin);
+    } else if (rect.top < visibleTop + margin) {
+      delta = rect.top - (visibleTop + margin);
+    }
+    if (!delta) return;
+    noteScrollLockRef.current = true;
+    console.log('[AccountingForm] 备注区被可视区裁掉，按需最小滚动', {
+      delta,
+      finalBottom,
+      visibleBottom,
       scrollYBefore: window.scrollY,
-      offsetTop: el.offsetTop,
-      docHeight: document.documentElement.scrollHeight,
-      innerHeight: window.innerHeight,
     });
-  };
+    window.scrollBy({ top: delta, behavior: 'smooth' });
+    window.setTimeout(() => {
+      noteScrollLockRef.current = false;
+    }, 450);
+  }, []);
+
+  // 只在两种时机重新判定，且都带防抖，避免展开动画逐帧触发滚动：
+  //   1) 备注区自身高度变化（候选展开/收起、条数变化）→ 首帧就按最终高度算，滚动与展开同框；
+  //   2) 键盘弹起/收起改变可视区高度 → 等键盘稳定后再判一次（系统已顶好时不会产生任何滚动）。
+  useEffect(() => {
+    const el = noteWrapRef.current;
+    if (!el) return;
+    let timer: number | null = null;
+    const schedule = (delay: number) => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (noteSuggestOpenRef.current) ensureNoteAreaVisible();
+      }, delay);
+    };
+    const ro =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => schedule(0))
+        : null;
+    ro?.observe(el);
+    const vv = window.visualViewport;
+    const onViewportResize = () => schedule(150);
+    vv?.addEventListener('resize', onViewportResize);
+    return () => {
+      ro?.disconnect();
+      vv?.removeEventListener('resize', onViewportResize);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [ensureNoteAreaVisible]);
 
   const handleNoteFocus = () => {
     clearNoteCloseTimer();
-    clearNoteScrollTimer();
     setNoteSuggestOpen(true);
     loadNoteSuggestions();
-    // 320ms：等候选区块（至少是 loading 态）先渲染出高度，此时文档才有可滚动余量；
-    // 过早滚动会因高度不足直接变成 no-op，等于没补偿。
-    noteScrollTimerRef.current = window.setTimeout(() => {
-      noteScrollTimerRef.current = null;
-      scrollNoteAreaIntoView();
-    }, 320);
   };
 
   const handleNoteBlur = () => {
     clearNoteCloseTimer();
-    clearNoteScrollTimer();
     // 220ms：候选项选中完全依赖 click，而 iOS 上 input 的 blur 早于 click 到达，
     // 这段延迟就是保证「点击能落到候选项」的唯一兜底（blur→click 间隔通常 <100ms）。
     noteCloseTimerRef.current = window.setTimeout(() => {
@@ -541,7 +591,6 @@ const AccountingForm = ({ active = true }: { active?: boolean }) => {
 
   const handleNoteSelect = (selected: string) => {
     clearNoteCloseTimer();
-    clearNoteScrollTimer();
     setNote(selected);
     setNoteSuggestOpen(false);
   };
@@ -549,7 +598,6 @@ const AccountingForm = ({ active = true }: { active?: boolean }) => {
   useEffect(
     () => () => {
       clearNoteCloseTimer();
-      clearNoteScrollTimer();
     },
     []
   );
