@@ -1,5 +1,7 @@
 const path = require('path');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
+const MiniCssExtractPlugin = require('mini-css-extract-plugin');
+const CssMinimizerPlugin = require('css-minimizer-webpack-plugin');
 
 module.exports = (env, argv) => {
   const isDev = argv.mode !== 'production';
@@ -9,7 +11,9 @@ module.exports = (env, argv) => {
     entry: './src/index.tsx',
     output: {
       path: path.resolve(__dirname, 'dist'),
-      filename: isDev ? 'bundle.js' : 'bundle.[contenthash:8].js',
+      // 生产环境按 chunk 命名：runtime / vendor / main 各自独立，便于确认哪部分变了、也便于回退
+      filename: isDev ? 'bundle.js' : '[name].[contenthash:8].js',
+      chunkFilename: isDev ? '[name].bundle.js' : '[name].[contenthash:8].js',
       publicPath: 'auto'
     },
     module: {
@@ -44,7 +48,13 @@ module.exports = (env, argv) => {
         },
         {
           test: /\.css$/,
-          use: ['style-loader', 'css-loader', 'postcss-loader']
+          use: [
+            // 生产环境把 CSS 抽成独立文件：样式由浏览器直接解析，不必等 JS 执行完再注入，
+            // 首屏能和 HTML 并行到达；同时减小主 bundle。开发环境仍用 style-loader 以支持热更新。
+            isDev ? 'style-loader' : MiniCssExtractPlugin.loader,
+            'css-loader',
+            'postcss-loader'
+          ]
         },
         {
           test: /\.(png|jpe?g|gif|webp|ico|svg)$/i,
@@ -90,11 +100,38 @@ module.exports = (env, argv) => {
         ]
       }
     },
+    // 依赖拆包：框架（react/framer-motion/router）单独成 chunk。
+    // 好处是应用代码改动不会让这部分缓存失效，弱网下二次打开只需重下小得多的主包。
+    optimization: isDev
+      ? {}
+      : {
+          runtimeChunk: 'single',
+          splitChunks: {
+            chunks: 'all',
+            cacheGroups: {
+              vendor: {
+                test: /[\\/]node_modules[\\/]/,
+                name: 'vendor',
+                priority: 10,
+                reuseExistingChunk: true
+              }
+            }
+          },
+          minimizer: ['...', new CssMinimizerPlugin()]
+        },
     plugins: [
       new HtmlWebpackPlugin({
         template: './index.html',
         inject: 'body'
-      })
+      }),
+      ...(isDev
+        ? []
+        : [
+            new MiniCssExtractPlugin({
+              filename: 'app.[contenthash:8].css',
+              chunkFilename: '[name].[contenthash:8].css'
+            })
+          ])
     ]
   };
 };

@@ -97,3 +97,11 @@
 - iOS Safari 对 font-size < 16px 的 input 会自动缩放页面，修复方式是将所有 input 的字体设为 `text-base`（16px）或更大
 - 涉及 DOM 尺寸测量的动态布局方案，在 Tab 常驻显隐（display:none↔block）+ 视口单位变化 + 冷启动等多重竞态下极难稳定；当修复成本超过收益时，写死固定值是更可靠的选择
 - 乐观更新（prependTransaction）后的缓存失效策略需区分数据类型：transactions 列表可直接信任本地插入结果，无需立即回源；但 stats/chart 等聚合数据必须保留 invalidate*ServerSync()，因其值依赖服务端计算、本地无法准确推导
+
+## 冷启动性能约束（2026-12-27）
+- **CSS 必须走独立文件**：生产环境用 `mini-css-extract-plugin` 产出 `app.[hash].css`，禁止回退到 `style-loader`（CSS 变成 JS 字符串 → 主包 +54KB、首屏要等 JS 执行完才上样式）。开发环境仍用 style-loader 保热更新
+- **依赖拆包**：`optimization.splitChunks` 把 node_modules 固定到 `vendor.[hash].js`，`runtimeChunk: 'single'`。应用代码改动只让 `main.[hash].js` 失效，vendor 走浏览器缓存
+- **Font Awesome 只引子集**：`index.html` 引 `fontawesome/subset.css`，字体是裁剪过的 `fa-solid-900-subset.woff2`(≈2.7KB) + `fa-brands-400-subset.woff2`。**新增/更换图标后必须跑 `npm run icons` 重新生成**（脚本扫 src 里的 `fa-*` 类，动态拼接的类名扫不到，需在脚本 `used |= {...}` 里补）。禁止再引 CDN 的 `all.min.css`
+- **index.html 不放 base64 图标**：图标改为同源 `apple-touch-icon.png`，模板体积从 72KB 降到 2KB（HTML 是首字节关键路径）
+- **Service Worker 只缓存带指纹的静态资源，绝不缓存 HTML**：`public/sw.js` 对 `navigate` 请求直接放行网络，保证打开永远是部署后的最新版本；JS/CSS/字体命中缓存后后台再更新，缓存条目上限 60 条。新增 `?v=` 破缓存依赖 HTML 走网络这一点成立
+- **首屏占位**：`index.html` 的 `#boot-splash` 在 `#root` 非空时自动隐藏，弱网下不再白屏。它是纯 CSS 控制，不要改成 JS 移除（会跟 React 首帧抢时序）

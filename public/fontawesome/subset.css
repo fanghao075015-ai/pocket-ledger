@@ -1,0 +1,38 @@
+/* 由 scripts/build-icon-subset.py 生成，勿手改 */
+@font-face{font-family:"Font Awesome 6 Free";font-style:normal;font-weight:900;font-display:block;src:url(webfonts/fa-solid-900-subset.woff2) format("woff2")}
+@font-face{font-family:"Font Awesome 6 Brands";font-style:normal;font-weight:400;font-display:block;src:url(webfonts/fa-brands-400-subset.woff2) format("woff2")}
+@keyframes fa-spin{0%{-webkit-transform:rotate(0deg);transform:rotate(0deg)}to{-webkit-transform:rotate(1turn);transform:rotate(1turn)}}
+.fa,.fa-brands,.fa-classic,.fa-regular,.fa-sharp,.fa-solid,.fab,.far,.fas{-moz-osx-font-smoothing:grayscale;-webkit-font-smoothing:antialiased;display:var(--fa-display,inline-block);font-style:normal;font-variant:normal;line-height:1;text-rendering:auto}
+.fa-classic,.fa-regular,.fa-solid,.far,.fas{font-family:"Font Awesome 6 Free"}
+.fa-brands,.fab{font-family:"Font Awesome 6 Brands"}
+.fa-shake,.fa-spin{-webkit-animation-delay:var(--fa-animation-delay,0s);animation-delay:var(--fa-animation-delay,0s);-webkit-animation-direction:var(--fa-animation-direction,normal);animation-direction:var(--fa-animation-direction,normal)}
+.fa-spin{-webkit-animation-name:fa-spin;animation-name:fa-spin;-webkit-animation-duration:var(--fa-animation-duration,2s);animation-duration:var(--fa-animation-duration,2s);-webkit-animation-iteration-count:var(--fa-animation-iteration-count,infinite);animation-iteration-count:var(--fa-animation-iteration-count,infinite);-webkit-animation-timing-function:var(--fa-animation-timing,linear);animation-timing-function:var(--fa-animation-timing,linear)}
+.fa-beat,.fa-beat-fade,.fa-bounce,.fa-fade,.fa-flip,.fa-pulse,.fa-shake,.fa-spin,.fa-spin-pulse{-webkit-animation-delay:-1ms;animation-delay:-1ms;-webkit-animation-duration:1ms;animation-duration:1ms;-webkit-animation-iteration-count:1;animation-iteration-count:1;-webkit-transition-delay:0s;transition-delay:0s;-webkit-transition-duration:0s;transition-duration:0s}
+.fa-calendar-alt:before,.fa-calendar-days:before{content:"\f073"}
+.fa-circle-notch:before{content:"\f1ce"}
+.fa-list-squares:before,.fa-list:before{content:"\f03a"}
+.fa-edit:before,.fa-pen-to-square:before{content:"\f044"}
+.fa-chevron-up:before{content:"\f077"}
+.fa-bar-chart:before,.fa-chart-bar:before{content:"\f080"}
+.fa-cloud-arrow-up:before,.fa-cloud-upload-alt:before,.fa-cloud-upload:before{content:"\f0ee"}
+.fa-filter:before{content:"\f0b0"}
+.fa-trash:before{content:"\f1f8"}
+.fa-arrow-left:before{content:"\f060"}
+.fa-cog:before,.fa-gear:before{content:"\f013"}
+.fa-redo-alt:before,.fa-rotate-forward:before,.fa-rotate-right:before{content:"\f2f9"}
+.fa-arrow-down:before{content:"\f063"}
+.fa-inbox:before{content:"\f01c"}
+.fa-magnifying-glass:before,.fa-search:before{content:"\f002"}
+.fa-receipt:before{content:"\f543"}
+.fa-chevron-down:before{content:"\f078"}
+.fa-list-dots:before,.fa-list-ul:before{content:"\f0ca"}
+.fa-arrow-up:before{content:"\f062"}
+.fa-add:before,.fa-plus:before{content:"\2b"}
+.fa-close:before,.fa-multiply:before,.fa-remove:before,.fa-times:before,.fa-xmark:before{content:"\f00d"}
+.fa-chevron-left:before{content:"\f053"}
+.fa-chevron-right:before{content:"\f054"}
+.fa-spinner:before{content:"\f110"}
+.fa-circle-plus:before,.fa-plus-circle:before{content:"\f055"}
+.fa-exclamation-triangle:before,.fa-triangle-exclamation:before,.fa-warning:before{content:"\f071"}
+.fa-exchange-alt:before,.fa-right-left:before{content:"\f362"}
+.fa-github:before{content:"\f09b"}
