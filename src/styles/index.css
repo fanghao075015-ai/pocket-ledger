@@ -240,3 +240,12 @@ button {
     opacity: 0.6;
   }
 }
+
+/* 横向滚动的单行候选条：隐藏滚动条（iOS/Chrome 都生效），保留手势滚动 */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

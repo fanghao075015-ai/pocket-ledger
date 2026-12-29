@@ -8,7 +8,7 @@ import { toUTCISOString, formatLocalDate, sortRanking, excludeVirtual } from './
 import SalaryComparisonCard from './components/SalaryComparisonCard';
 import AnnualIncomeCard from './components/AnnualIncomeCard';
 import EmailBackupCard from './components/EmailBackupCard';
-import NoteSuggestions from './components/NoteSuggestions';
+import NoteSuggestionBar from './components/NoteSuggestionBar';
 // 统一数据服务层
 import {
   fetchExpenseTypes,
@@ -454,9 +454,9 @@ const AccountingForm = ({ active = true }: { active?: boolean }) => {
 
   // ==================== 备注历史候选 ====================
   // 候选池按「交易类型 + 分类」分键，缓存在 dataService 模块级；
-  // 这里只持有当前键对应的那一份 + 浮层开关，组件自身不保存聚合结果。
+  // 这里只持有当前键对应的那一份。展示形态是「类型选项下方常驻一行」，
+  // 不再有下拉浮层 —— 因此不需要展开开关、失焦延迟、也不做任何视口/键盘几何补偿。
   const [noteSuggestions, setNoteSuggestions] = useState<NoteSuggestion[]>([]);
-  const [noteSuggestOpen, setNoteSuggestOpen] = useState(false);
   const [noteSuggestLoading, setNoteSuggestLoading] = useState(false);
   const [noteSuggestFailed, setNoteSuggestFailed] = useState(false);
   const [noteSuggestError, setNoteSuggestError] = useState<string | null>(null);
@@ -487,166 +487,44 @@ const AccountingForm = ({ active = true }: { active?: boolean }) => {
   const loadNoteSuggestions = useCallback(async () => {
     if (!categoryId) return;
     const id = parseInt(categoryId);
-    // 首帧先同步灌入已有缓存（内存 → localStorage 冷启动快照），避免浮层空窗
+    // 首帧先同步灌入已有缓存（内存 → localStorage 冷启动快照），切换类型时行内内容立即换成新池
     const cached = getCachedNoteSuggestions(transactionType, id);
     if (cached) setNoteSuggestions(cached);
     setNoteSuggestLoading(true);
     setNoteSuggestFailed(false);
     try {
       const list = await fetchNoteSuggestions(transactionType, id);
-      console.log('[AccountingForm] 备注候选加载成功', { paramsKey: noteParamsKey, size: list.length });
       setNoteSuggestions(list);
       setNoteSuggestFailed(false);
       setNoteSuggestError(null);
     } catch (error: any) {
       console.error('[AccountingForm] 备注候选加载失败:', error);
       setNoteSuggestFailed(true);
-      // 把失败原因透出到浮层：用户手测时看不到控制台，
-      // 「请求失败」和「真没数据」必须能在界面上直接区分。
       setNoteSuggestError(String(error?.message || '未知错误').slice(0, 120));
     } finally {
       setNoteSuggestLoading(false);
     }
   }, [transactionType, categoryId]);
 
+  // 换类型/换分类即刷新这一行：常驻展示不能等聚焦，进来就得是对的池子
   useEffect(() => {
-    // 换类型/换分类后旧候选不再适用，先清空；下次聚焦按新键重新灌入
     setNoteSuggestions([]);
     setNoteSuggestFailed(false);
-  }, [noteParamsKey]);
-
-  // 失焦延迟关闭：Safari/iOS 上 input 的 blur 早于候选项的 pointerup/click，
-  // 立即卸载浮层会让点击落空（表现为「点了没反应」）。timer 用 ref 持有，避免闭包读到过期值。
-  const noteCloseTimerRef = useRef<number | null>(null);
-  const clearNoteCloseTimer = () => {
-    if (noteCloseTimerRef.current !== null) {
-      window.clearTimeout(noteCloseTimerRef.current);
-      noteCloseTimerRef.current = null;
-    }
-  };
-
-  /** 备注框 + 候选列表的整体容器，聚焦后用它做「滚入可视区」 */
-  const noteWrapRef = useRef<HTMLDivElement>(null);
-
-  // 【按需最小滚动：不重复定位、不抢系统的活】
-  // iOS Safari 聚焦输入框时会自己把输入框顶到键盘上方（第二次起量算得准，首次弹键盘
-  // 可能算不出键盘高度而不上推）。原先的补偿是候选区渲染后固定 320ms 调一次
-  // scrollIntoView({block:'center'})，有两个毛病：
-  //   1) 无条件把「备注框 + 候选列表」拽到屏幕正中 —— 系统已经顶好时也照拽一遍，
-  //      观感就是「先被系统定位一次，再按列表重新定位一次」；
-  //   2) 它触发时列表高度还在变（先空态 → 再真实候选），smooth 滚动的目标点中途飘。
-  // 现在改为：候选区一出现就按「展开完成后的最终高度」算一次，只判断这一块有没有真的
-  // 被可视区（含键盘）裁掉；被裁才滚、且只滚刚好够用的距离，位移和展开同时发生；
-  // 没被裁就一个像素都不动（系统已经顶好时，绝不会再补一次「重新定位」）。
-  const noteSuggestOpenRef = useRef(false);
-  /** 平滑滚动在途标记：防止展开动画逐帧触发多次滚动 */
-  const noteScrollLockRef = useRef(false);
-  useEffect(() => {
-    noteSuggestOpenRef.current = noteSuggestOpen;
-  }, [noteSuggestOpen]);
-
-  const ensureNoteAreaVisible = useCallback(() => {
-    // 平滑滚动在途时不再叠加第二次位移（否则会一帧一帧地"追加"定位）
-    if (noteScrollLockRef.current) return;
-    const el = noteWrapRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const vv = window.visualViewport;
-    const visibleTop = vv ? vv.offsetTop : 0;
-    // 键盘弹起时 visualViewport.height 变小，这个底边就是「键盘上沿」
-    const visibleBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
-    // 候选区正在做高度展开动画时，rect.bottom 只是中间值；改用它的 scrollHeight
-    // （内容自然高度）推算「展开完成后」的底边，滚动量一次算准，不必等动画结束再补一次，
-    // 这样位移和展开是同一段时间里发生的，不会读成「展开了两次」。
-    const listEl = el.querySelector<HTMLElement>('[data-note-suggest]');
-    const finalBottom = listEl
-      ? Math.max(rect.bottom, listEl.getBoundingClientRect().top + listEl.scrollHeight)
-      : rect.bottom;
-    const margin = 12;
-    let delta = 0;
-    if (finalBottom > visibleBottom - margin) {
-      delta = finalBottom - (visibleBottom - margin);
-    } else if (rect.top < visibleTop + margin) {
-      delta = rect.top - (visibleTop + margin);
-    }
-    if (!delta) return;
-    noteScrollLockRef.current = true;
-    console.log('[AccountingForm] 备注区被可视区裁掉，按需最小滚动', {
-      delta,
-      finalBottom,
-      visibleBottom,
-      scrollYBefore: window.scrollY,
-    });
-    window.scrollBy({ top: delta, behavior: 'smooth' });
-    window.setTimeout(() => {
-      noteScrollLockRef.current = false;
-    }, 450);
-  }, []);
-
-  // 只在两种时机重新判定，且都带防抖，避免展开动画逐帧触发滚动：
-  //   1) 备注区自身高度变化（候选展开/收起、条数变化）→ 首帧就按最终高度算，滚动与展开同框；
-  //   2) 键盘弹起/收起改变可视区高度 → 等键盘稳定后再判一次（系统已顶好时不会产生任何滚动）。
-  useEffect(() => {
-    const el = noteWrapRef.current;
-    if (!el) return;
-    let timer: number | null = null;
-    const schedule = (delay: number) => {
-      if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        timer = null;
-        if (noteSuggestOpenRef.current) ensureNoteAreaVisible();
-      }, delay);
-    };
-    const ro =
-      typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(() => schedule(0))
-        : null;
-    ro?.observe(el);
-    const vv = window.visualViewport;
-    const onViewportResize = () => schedule(150);
-    vv?.addEventListener('resize', onViewportResize);
-    return () => {
-      ro?.disconnect();
-      vv?.removeEventListener('resize', onViewportResize);
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, [ensureNoteAreaVisible]);
-
-  const handleNoteFocus = () => {
-    clearNoteCloseTimer();
-    setNoteSuggestOpen(true);
+    setNoteSuggestError(null);
     loadNoteSuggestions();
-  };
-
-  const handleNoteBlur = () => {
-    clearNoteCloseTimer();
-    // 220ms：候选项选中完全依赖 click，而 iOS 上 input 的 blur 早于 click 到达，
-    // 这段延迟就是保证「点击能落到候选项」的唯一兜底（blur→click 间隔通常 <100ms）。
-    noteCloseTimerRef.current = window.setTimeout(() => {
-      noteCloseTimerRef.current = null;
-      setNoteSuggestOpen(false);
-      console.log('[AccountingForm] 失焦延迟到点，关闭备注候选');
-    }, 220);
-  };
+  }, [noteParamsKey, loadNoteSuggestions]);
 
   const handleNoteSelect = (selected: string) => {
-    clearNoteCloseTimer();
     setNote(selected);
-    setNoteSuggestOpen(false);
   };
 
-  useEffect(
-    () => () => {
-      clearNoteCloseTimer();
-    },
-    []
-  );
-
-  // 继续输入时按包含关系收窄候选（纯本地过滤，不再发请求）
+  // 边输入边收窄（纯本地过滤）；收窄后没有命中就回落到完整池子，
+  // 避免「打字时这一行忽然消失」造成的空窗。
   const visibleNoteSuggestions = useMemo(() => {
     const kw = note.trim().toLowerCase();
     if (!kw) return noteSuggestions;
-    return noteSuggestions.filter((s) => s.note.toLowerCase().includes(kw));
+    const filtered = noteSuggestions.filter((s) => s.note.toLowerCase().includes(kw));
+    return filtered.length > 0 ? filtered : noteSuggestions;
   }, [note, noteSuggestions]);
 
   const [toast, setToast] = useState<string | null>(null);
@@ -873,35 +751,23 @@ const AccountingForm = ({ active = true }: { active?: boolean }) => {
           </div>
 
           <div className="space-y-3">
-            <div className="relative w-full" ref={noteWrapRef}>
+            {/* 历史备注：类型选项与备注框之间的常驻一行，切类型/分类自动换成对应的池子 */}
+            <NoteSuggestionBar
+              suggestions={visibleNoteSuggestions}
+              currentNote={note}
+              loading={noteSuggestLoading}
+              failed={noteSuggestFailed}
+              onSelect={handleNoteSelect}
+              onRetry={loadNoteSuggestions}
+            />
+
+            <div className="relative w-full">
               <input
                 type="text"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                onFocus={handleNoteFocus}
-                onBlur={handleNoteBlur}
-                placeholder="可选，点击可查看历史备注"
+                placeholder="可选，写点备注"
                 className="w-full bg-gray-50 rounded-2xl px-4 py-3 text-gray-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
-              />
-              <NoteSuggestions
-                suggestions={visibleNoteSuggestions}
-                // 【不能在 loading 且 0 条时就展开】
-                // 否则先按「该类型还没有可复用的备注」的空态高度展开一次（约 100px），
-                // 数据到达后内容替换、高度再跳到真实值（约 163px）——观感即「展开了两次」。
-                // 现改为：有候选（缓存命中）立刻展开；无候选时等这一轮加载出结果再展开，
-                // 展开动画只有一次、且目标高度从一开始就是最终高度。
-                // 加载结束但既无候选也无失败时仍要弹提示，否则用户会以为「点了个寂寞」。
-                visible={
-                  noteSuggestOpen &&
-                  (visibleNoteSuggestions.length > 0 ||
-                    noteSuggestFailed ||
-                    !noteSuggestLoading)
-                }
-                loading={noteSuggestLoading}
-                failed={noteSuggestFailed}
-                errorMessage={noteSuggestError}
-                onSelect={handleNoteSelect}
-                onRetry={loadNoteSuggestions}
               />
             </div>
             {/* 预计剩余金额：口径与统计页「本期剩余」完全一致，直接复用同一派生缓存 */}
