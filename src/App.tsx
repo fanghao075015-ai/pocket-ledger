@@ -514,8 +514,10 @@ const AccountingForm = ({ active = true }: { active?: boolean }) => {
     loadNoteSuggestions();
   }, [noteParamsKey, loadNoteSuggestions]);
 
+  // 同一个候选再点一次＝取消填入：备注已等于这条候选时清空，否则写入。
+  // 这样「点错了 / 不想要了」不用再去输入框里手动删字。
   const handleNoteSelect = (selected: string) => {
-    setNote(selected);
+    setNote((prev) => (prev === selected ? '' : selected));
   };
 
   // 边输入边收窄（纯本地过滤）；收窄后没有命中就回落到完整池子，
